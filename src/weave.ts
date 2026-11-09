@@ -18,12 +18,14 @@ export const WEAVE_PITCH_NAMES = ['Scale only (over a drone)', 'Follow the chord
 export const MAX_WEAVE_STEPS = 32;
 
 /** Where a line plays: the Keys' electric piano, the standalone FM voice, or another app on the MidiWeave channel. */
-export const WEAVE_SOUND_NAMES = ["Keys' electric piano", 'FM voice (bell or pluck)', 'Another app (on the MidiWeave channel)'];
+export const WEAVE_SOUND_NAMES = ["Keys' electric piano", 'FM voice (bell or pluck)', "Another app (on this line's own channel)"];
 
 export type WeaveLine = {
   on: boolean;
   /** 0 the Keys' electric piano, 1 the FM voice, 2 another app. */
   sound: number;
+  /** 0-100: how loud this line is (100 = as before). On the built-in sounds it is a real volume; for another app it scales the velocity. */
+  level: number;
   /** Loop length in sixteenth notes (4-32). A library rhythm brings its own length. */
   steps: number;
   /** 0 = the Euclidean spread (hits, steps, rotation); else a rhythm from the library. */
@@ -52,8 +54,10 @@ export type WeaveLine = {
 export type WeaveState = {
   /** The layer is on. Scene-owned. */
   enabled: boolean;
-  /** The MIDI channel for a line that plays on another app (0-based). Global. */
+  /** The MIDI channel for line 1 when it plays on another app (0-based). Global. */
   channel: number;
+  /** The same for line 2, so the two lines can be on different sounds in other apps. Global. */
+  channel2: number;
   /** 0 = scale only, 1 = follow the chords. */
   pitch: number;
   /** An index into the MidiDancer scales (0 = automatic for the mode). */
@@ -66,6 +70,7 @@ export type WeaveState = {
 export const defaultWeaveLine1: WeaveLine = {
   on: true,
   sound: 0,
+  level: 100,
   steps: 16,
   rhythm: 0,
   hits: 6,
@@ -84,6 +89,7 @@ export const defaultWeaveLine1: WeaveLine = {
 export const defaultWeaveLine2: WeaveLine = {
   on: false,
   sound: 1,
+  level: 100,
   steps: 12,
   rhythm: 0,
   hits: 4,
@@ -102,6 +108,7 @@ export const defaultWeaveLine2: WeaveLine = {
 export const defaultWeave: WeaveState = {
   enabled: false,
   channel: 5,
+  channel2: 7,
   pitch: 0,
   scale: 0,
   register: 60,

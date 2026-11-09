@@ -54,12 +54,15 @@ import {
   copyScenePart,
   sceneConfigsJson,
   slotProfileId,
+  weaveLineChannel,
   switchJourney,
   switchScene,
   toEngineJson,
   packPlan,
 } from './src/config';
-import { Favorite, addFav, favLabel, favsFor, removeFav, sameFavorite } from './src/soundFavs';
+import { Favorite, addFav, copyFavs, favKey, favLabel, favsFor, removeFav, sameFavorite } from './src/soundFavs';
+import { SOUND_MODE_NAMES, SoundMode, describeSoundNumber, fromSoundNumber, setSoundMode, soundModeFor, soundNumberMax, toSoundNumber } from './src/soundnumber';
+import { PROBE_TESTS, ProbeMessage, probeNext } from './src/soundprobe';
 import { OUTPUT_MODE_NAMES } from './src/outputmode';
 import { LANE_BREATHE_NAMES } from './src/lanebreath';
 import { AMBIENCE_LANE, BAR_CHOICES, KIND_NAMES, LANE_COUNT, LibraryLoop, SEMI_RANGE, NUDGE_RANGE, matchGain, NEAR_NAMES, bestFit, filterLoops, instrumentList, instrumentOf, addToLibrary, barsFromLength, fingerprintOf, folderNames, isAudioFile, loopPath, parseLibrary, planDuplicates, setLoopDir, tempoFromName } from './src/looplib';
@@ -188,6 +191,10 @@ export default function App() {
   const [newAppName, setNewAppName] = useState('');
   // Names being typed for a new sound favorite, per sound slot.
   const [favNames, setFavNames] = useState<Record<number, string>>({});
+  const [copyFrom, setCopyFrom] = useState<Record<number, number>>({});
+  // The sound check (how an app picks its sounds): which slot, which test, whether it is waiting for your answer.
+  const [probe, setProbe] = useState<{ slot: number; test: number; asked: boolean; summary: string } | null>(null);
+  const probeTimers = useRef<ReturnType<typeof setTimeout>[]>([]);
   // Which layers are currently in their alternate state (reported by the engine).
   const [motionNow, setMotionNow] = useState<MotionNow>({ bass: false, pad: false, drums: false });
   const motionRef = useRef<MotionNow>({ bass: false, pad: false, drums: false });
@@ -499,7 +506,8 @@ export default function App() {
           <Note>
             Hypnotic, strictly rhythmic melodic lines that repeat and change slowly, for flowing movement. Each line chooses its own sound: the Keys' electric piano, the FM voice below, or another app on a MIDI channel. On the Keys' piano a line uses the Keys' level, filter and effects.
           </Note>
-          <Stepper label="MidiWeave channel for another app" value={w.channel} onChange={(v) => patchWeave({ channel: v })} min={0} max={15} format={channelText} hint="The MIDI channel a line uses when its sound is set to another app. Each line chooses its own sound below" />
+          <Stepper label="Line 1 channel for another app" value={w.channel} onChange={(v) => patchWeave({ channel: v })} min={0} max={15} format={channelText} hint="The MIDI channel line 1 uses when its sound is set to another app" />
+          <Stepper label="Line 2 channel for another app" value={w.channel2} onChange={(v) => patchWeave({ channel2: v })} min={0} max={15} format={channelText} hint="The MIDI channel line 2 uses when its sound is set to another app. Give it a different channel from line 1 so the two can have different sounds there" />
         </Section>
         <Section title="MidiWeave: what it plays">
           <Stepper
@@ -526,7 +534,7 @@ export default function App() {
                   min={0}
                   max={WEAVE_SOUND_NAMES.length - 1}
                   format={(v) => WEAVE_SOUND_NAMES[v]}
-                  hint="Which sound this line uses. The FM voice is MidiBed's own bell or pluck, set up below. Another app sends it out on the MidiWeave channel"
+                  hint="Which sound this line uses. The FM voice is MidiBed's own bell or pluck, set up below. Another app sends it out on this line's own channel, and its sounds are chosen under MidiWeave external synth"
                 />
                 <View accessible accessibilityLabel={`Line ${i + 1} summary`} accessibilityValue={{ text: describeLine(l) }}>
                   <Text style={styles.note}>{describeLine(l)}</Text>
@@ -548,7 +556,8 @@ export default function App() {
                 )}
                 <Stepper label={`Line ${i + 1} rotation`} value={l.rotation} onChange={(v) => patchWeaveLine(i, { rotation: v })} min={0} max={Math.max(0, lineSteps(l) - 1)} />
                 <Stepper label={`Line ${i + 1} octave`} value={l.octave} onChange={(v) => patchWeaveLine(i, { octave: v })} min={-1} max={2} format={(v) => (v === 0 ? 'at the lowest note' : v < 0 ? 'one octave down' : v === 1 ? 'one octave up' : 'two octaves up')} />
-                <Stepper label={`Line ${i + 1} velocity`} value={l.velocity} onChange={(v) => patchWeaveLine(i, { velocity: v })} min={1} max={127} step={5} />
+                <Stepper label={`Line ${i + 1} velocity`} value={l.velocity} onChange={(v) => patchWeaveLine(i, { velocity: v })} min={1} max={127} step={5} hint="How hard the notes are played. On the Keys piano this changes the tone more than the volume: use the line level for volume" />
+                <Stepper label={`Line ${i + 1} level`} value={l.level} onChange={(v) => patchWeaveLine(i, { level: v })} min={0} max={100} step={5} bigStep={20} format={(v) => `${v} percent`} hint="How loud this line is, apart from the Keys or any other part. On the built-in sounds it is a true volume. For another app it lowers the note velocity, or use that app's own volume" />
                 <Stepper label={`Line ${i + 1} note length`} value={l.length} onChange={(v) => patchWeaveLine(i, { length: v })} min={10} max={150} step={5} format={(v) => `${v} percent of the gap`} hint="Short is plucked and detached, long runs the notes together" />
                 <Stepper label={`Line ${i + 1} melody range`} value={l.spread} onChange={(v) => patchWeaveLine(i, { spread: v })} min={3} max={12} format={(v) => `${v} scale steps`} hint="How far up the scale the melody wanders. A new melody is made when this changes" />
                 <ActionButton label={`Line ${i + 1}: make a new melody`} hint="Keeps the rhythm and writes a different tune" onPress={() => { patchWeaveLine(i, { seed: l.seed + 1 }); announceLater(`Line ${i + 1} has a new melody`, 150); }} />
@@ -564,6 +573,36 @@ export default function App() {
             )}
           </Section>
         ))}
+        <Section title="MidiWeave: external synth">
+          <Note>
+            For a line set to play on another app: the app, its sound number, favorites and a way to find out how that app picks its sounds. Each line keeps its own favorites.
+          </Note>
+          {w.lines.some((l) => l.sound === 2) ? (
+            w.lines.map((l, i) =>
+              l.sound === 2 ? (
+                <View key={i} style={styles.group}>
+                  <Stepper
+                    label={`Line ${i + 1} app`}
+                    value={profileIndex(state.profiles[i === 0 ? 'weave1' : 'weave2'])}
+                    onChange={(v) => patchProfile(i === 0 ? 'weave1' : 'weave2', allProfiles()[v].id)}
+                    min={0}
+                    max={allProfiles().length - 1}
+                    format={(v) => allProfiles()[v].name}
+                    hint="Which app this line is sent to. Add apps that are not listed on the Setup tab."
+                  />
+                  <ActionButton
+                    label={`Play line ${i + 1} test note`}
+                    hint="Plays the home note for a moment on this line's channel, to check routing"
+                    onPress={() => engine.sendNote(weaveLineChannel(state, i), state.weave.register, l.velocity, 1000)}
+                  />
+                  {renderSlot(state.sounds[5 + i], 5 + i)}
+                </View>
+              ) : null,
+            )
+          ) : (
+            <Note>No line plays on another app yet. Set a line's "plays on" to Another app to choose sounds for it here.</Note>
+          )}
+        </Section>
         <Section title="MidiWeave: FM voice sound">
           <Note>
             The standalone FM voice: a plucked or bell-like sound of its own, for a line to play on. It is MidiBed's own sound, on its own MIDI channel, and shares its effects with MidiDancer's part.
@@ -777,7 +816,8 @@ export default function App() {
 
   // Journeys. Switching is queued to the next bar line, like scenes; the new tempo and key
   // arrive in the same configuration. The new journey's sound choices are sent to the synths.
-  const sendJourneySounds = (s: BedState) => s.sounds.forEach((slot) => sendSound(slot));
+  // A slot you never chose a sound for (Keys, MidiDancer, a MidiWeave line) is left alone when a journey changes.
+  const sendJourneySounds = (s: BedState) => s.sounds.forEach((slot) => (slot.managed ? sendSound(slot) : undefined));
   const goToJourney = (to: number) => {
     if (to === state.activeJourney || to < 0 || to >= state.journeys.length) return;
     const next = { ...switchJourney(state, to), stayHere: false };
@@ -980,11 +1020,26 @@ export default function App() {
     setState((s) => ({ ...s, wanderers: s.wanderers.map((w, k) => (k === i ? { ...w, ...p } : w)) }));
 
   // An app that switches banks with MSB only (the J6) is not sent a bank LSB at all.
+  const slotChannel = (s: BedState, name: string): number =>
+    name === 'Bass drone'
+      ? s.drone.channel
+      : name === 'Percussion'
+        ? (s.drums[0]?.channel ?? 9)
+        : name === 'Keys'
+          ? s.keys.channel
+          : name === 'MidiDancer'
+            ? s.dancer.channel
+            : name === 'MidiWeave line 1'
+              ? weaveLineChannel(s, 0)
+              : name === 'MidiWeave line 2'
+                ? weaveLineChannel(s, 1)
+                : s.pad.channel;
   const sendSound = (slot: SoundSlot) => {
-    const usesLSB = getProfile(slotProfileId(latest.current, slot.name)).bankUsesLSB !== false;
     const s = latest.current;
-    const channel = slot.name === 'Bass drone' ? s.drone.channel : slot.name === 'Percussion' ? (s.drums[0]?.channel ?? 9) : s.pad.channel;
-    engine.sendProgramChange(channel, slot.program, slot.sendBank ? slot.bankMSB : -1, slot.sendBank && usesLSB ? slot.bankLSB : -1);
+    const profile = getProfile(slotProfileId(s, slot.name));
+    // An app that counts its sounds by bank MSB and program only is not sent an LSB.
+    const usesLSB = profile.bankUsesLSB !== false && soundModeFor(s.soundModes, profile) !== 1;
+    engine.sendProgramChange(slotChannel(s, slot.name), slot.program, slot.sendBank ? slot.bankMSB : -1, slot.sendBank && usesLSB ? slot.bankLSB : -1);
   };
 
   // Changing a sound sends Program Change right away (after a short pause so
@@ -993,7 +1048,7 @@ export default function App() {
     setState((s) => ({ ...s, sounds: s.sounds.map((x, k) => (k === i ? { ...x, favorites } : x)) }));
 
   const patchSound = (i: number, p: Partial<SoundSlot>) => {
-    const next = { ...state.sounds[i], ...p };
+    const next = { ...state.sounds[i], ...p, managed: true };
     setState((s) => ({ ...s, sounds: s.sounds.map((x, k) => (k === i ? next : x)) }));
     if (programTimers.current[i]) clearTimeout(programTimers.current[i]);
     programTimers.current[i] = setTimeout(() => sendSound(next), 200);
@@ -1817,9 +1872,9 @@ export default function App() {
   };
   const part = PARTS[partIdx];
   const partName = LAYER_NAMES[part];
-  const partRole: ProfileRole | null = part === 'bass' ? 'drone' : part === 'pad' ? 'pad' : part === 'drums' ? 'drums' : part === 'loops' ? 'loops' : null;
+  const partRole: ProfileRole | null = part === 'bass' ? 'drone' : part === 'pad' ? 'pad' : part === 'drums' ? 'drums' : part === 'loops' ? 'loops' : part === 'keys' ? 'keys' : part === 'dancer' ? 'dancer' : null;
   const partProfile = partRole ? getProfile(state.profiles[partRole]) : getProfile('none');
-  const soundSlot: number | undefined = part === 'bass' ? 0 : part === 'drums' ? 1 : part === 'pad' ? 2 : undefined;
+  const soundSlot: number | undefined = part === 'bass' ? 0 : part === 'drums' ? 1 : part === 'pad' ? 2 : part === 'keys' ? 3 : part === 'dancer' ? 4 : undefined;
   const partChannelsOf = (p: (typeof PARTS)[number]): number[] =>
     p === 'bass' ? [state.drone.channel] : p === 'pad' ? [state.pad.channel] : p === 'keys' ? [state.keys.channel] : p === 'weave' ? [state.weave.channel] : p === 'dancer' ? [state.dancer.channel] : p === 'drums' ? state.drums.map((d) => d.channel) : [state.loops.channel];
   const onThisPart = (channel: number) => partChannelsOf(part).includes(channel);
@@ -1948,8 +2003,137 @@ export default function App() {
               </View>
   );
 
+  // Copy the favorites of another part into this one (each part keeps its own list).
+  const renderCopyFavs = (sl: SoundSlot, i: number) => {
+    const others = state.sounds.map((_, k) => k).filter((k) => k !== i);
+    const pos = Math.max(0, Math.min(others.length - 1, copyFrom[i] ?? 0));
+    const keyOf = (k: number) => favKey(slotProfileId(state, state.sounds[k].name), state.sounds[k].name);
+    const src = state.sounds[others[pos]];
+    const srcCount = favsFor(state.soundFavs, keyOf(others[pos])).length;
+    const myKey = favKey(slotProfileId(state, sl.name), sl.name);
+    return (
+      <>
+        <Stepper
+          label={`${sl.name}: copy favorites from`}
+          value={pos}
+          onChange={(v) => setCopyFrom((c) => ({ ...c, [i]: v }))}
+          min={0}
+          max={others.length - 1}
+          format={(v) => `${state.sounds[others[v]].name}, ${favsFor(state.soundFavs, keyOf(others[v])).length} favorites`}
+          hint="Each part keeps its own list of favorites. Pick another part to start this list from its favorites"
+        />
+        {srcCount > 0 && (
+          <ActionButton
+            label={`Copy ${srcCount} favorites from ${src.name} into ${sl.name}`}
+            hint="Adds them to this part's list. Ones it already has are skipped"
+            onPress={() => {
+              setState((s) => ({ ...s, soundFavs: copyFavs(s.soundFavs, keyOf(others[pos]), myKey) }));
+              announceLater(`Copied favorites from ${src.name}`, 300);
+            }}
+          />
+        )}
+      </>
+    );
+  };
+
+  // A short listening test that finds out how an app picks its sounds (program only, bank MSB, or MSB and LSB).
+  const runProbeTest = (sl: SoundSlot, i: number, test: number) => {
+    probeTimers.current.forEach((t) => clearTimeout(t));
+    probeTimers.current = [];
+    const ch = slotChannel(latest.current, sl.name);
+    const t = PROBE_TESTS[test];
+    const play = (m: ProbeMessage, at: number) => {
+      probeTimers.current.push(setTimeout(() => engine.sendProgramChange(ch, m.program, m.msb, m.lsb), at));
+      probeTimers.current.push(setTimeout(() => engine.sendNote(ch, 60, 90, 1000), at + 500));
+    };
+    play(t.a, 0);
+    play(t.b, 2200);
+    probeTimers.current.push(setTimeout(() => setProbe((p) => (p && p.slot === i ? { ...p, asked: true } : p)), 3800));
+    setProbe({ slot: i, test, asked: false, summary: '' });
+    announceLater('Listen for the sound to change', 200);
+  };
+  const answerProbe = (sl: SoundSlot, i: number, changed: boolean) => {
+    if (!probe) return;
+    const r = probeNext(probe.test, changed);
+    if (r.done) {
+      const appId = slotProfileId(state, sl.name);
+      setState((s) => ({ ...s, soundModes: setSoundMode(s.soundModes, appId, r.mode) }));
+      setProbe({ slot: i, test: probe.test, asked: false, summary: r.summary });
+      announceLater(r.summary, 300);
+    } else {
+      setProbe({ slot: i, test: r.next, asked: false, summary: '' });
+    }
+  };
+  const renderProbe = (sl: SoundSlot, i: number) => {
+    const appName = getProfile(slotProfileId(state, sl.name)).name;
+    const mine = probe !== null && probe.slot === i;
+    return (
+      <Section inner title={`${sl.name}: find out how ${appName} picks sounds`}>
+        <Note>
+          Not sure whether this app uses banks? This check sends two sound choices a couple of seconds apart with a note after each, and you say whether the sound changed. It then sets how MidiBed counts this app's sounds. Make sure the app is listening on this part's channel first. A plug-in inside a host such as AUM may only take sound changes through the host.
+        </Note>
+        {mine && probe && probe.summary !== '' && (
+          <View accessible accessibilityLabel="Sound check result" accessibilityValue={{ text: probe.summary }}>
+            <Text style={styles.note}>{probe.summary}</Text>
+          </View>
+        )}
+        {mine && probe && probe.summary === '' && (
+          <>
+            <View accessible accessibilityLabel="Sound check step" accessibilityValue={{ text: PROBE_TESTS[probe.test].about }}>
+              <Text style={styles.note}>{PROBE_TESTS[probe.test].about}</Text>
+            </View>
+            <ActionButton
+              label={`Play test ${probe.test + 1}`}
+              hint="Sends the two sound choices a couple of seconds apart, with a note after each. Listen for whether the sound changes"
+              onPress={() => runProbeTest(sl, i, probe.test)}
+            />
+            {probe.asked && (
+              <>
+                <ActionButton label="The sound changed" onPress={() => answerProbe(sl, i, true)} />
+                <ActionButton label="The sound did not change" onPress={() => answerProbe(sl, i, false)} />
+              </>
+            )}
+          </>
+        )}
+        {(!mine || (probe && probe.summary !== '')) && (
+          <ActionButton
+            label={mine ? 'Start the sound check again' : 'Start the sound check'}
+            onPress={() => setProbe({ slot: i, test: 0, asked: false, summary: '' })}
+          />
+        )}
+      </Section>
+    );
+  };
+
   const renderSlot = (sl: SoundSlot, i: number) => (
               <View key={sl.name} style={styles.group}>
+                {(() => {
+                  const profile = getProfile(slotProfileId(state, sl.name));
+                  const mode = soundModeFor(state.soundModes, profile);
+                  return (
+                    <>
+                      <Stepper
+                        label={`${sl.name} sound number`}
+                        value={toSoundNumber(mode, sl)}
+                        onChange={(v) => patchSound(i, fromSoundNumber(mode, v))}
+                        min={0}
+                        max={soundNumberMax(mode)}
+                        bigStep={mode === 0 ? 10 : 128}
+                        format={(v) => describeSoundNumber(mode, v)}
+                        hint={mode === 0 ? 'Swipe up or down to change sound. Sends immediately.' : 'Swipe up or down to change sound; past the last program it goes on to the next bank. The custom actions jump a whole bank. Sends immediately.'}
+                      />
+                      <Stepper
+                        label={`${sl.name} sound numbering`}
+                        value={mode}
+                        onChange={(v) => setState((s) => ({ ...s, soundModes: setSoundMode(s.soundModes, profile.id, v as SoundMode) }))}
+                        min={0}
+                        max={2}
+                        format={(v) => `${profile.name} counts ${SOUND_MODE_NAMES[v].toLowerCase()}`}
+                        hint="How this app chooses sounds. If you are not sure, use the sound check at the end of this section"
+                      />
+                    </>
+                  );
+                })()}
                 <Stepper
                   label={`${sl.name} program`}
                   value={sl.program}
@@ -1963,7 +2147,8 @@ export default function App() {
                   const appId = slotProfileId(state, sl.name);
                   const appName = getProfile(appId).name;
                   const usesLSB = getProfile(appId).bankUsesLSB !== false;
-                  const favs = favsFor(state.soundFavs, appId);
+                  const fKey = favKey(appId, sl.name);
+                  const favs = favsFor(state.soundFavs, fKey);
                   const current: Favorite = { name: '', program: sl.program, sendBank: sl.sendBank, bankMSB: sl.bankMSB, bankLSB: usesLSB ? sl.bankLSB : 0 };
                   const idx = favs.findIndex((f) => sameFavorite(f, current));
                   return (
@@ -2008,7 +2193,7 @@ export default function App() {
                             label={`Add this sound to ${appName} favorites`}
                             hint={`Saves ${favLabel(current, usesLSB)}, with its bank, under ${appName}`}
                             onPress={() => {
-                              setState((s) => ({ ...s, soundFavs: addFav(s.soundFavs, appId, { ...current, name: (favNames[i] ?? '').trim() }) }));
+                              setState((s) => ({ ...s, soundFavs: addFav(s.soundFavs, fKey, { ...current, name: (favNames[i] ?? '').trim() }) }));
                               setFavNames((n) => ({ ...n, [i]: '' }));
                               announceLater(`Saved to ${appName} favorites`, 300);
                             }}
@@ -2018,7 +2203,7 @@ export default function App() {
                         <ActionButton
                           label={`Remove this sound from ${appName} favorites`}
                           onPress={() => {
-                            setState((s) => ({ ...s, soundFavs: removeFav(s.soundFavs, appId, current) }));
+                            setState((s) => ({ ...s, soundFavs: removeFav(s.soundFavs, fKey, current) }));
                             announceLater(`Removed from ${appName} favorites`, 300);
                           }}
                         />
@@ -2026,6 +2211,7 @@ export default function App() {
                     </>
                   );
                 })()}
+                {renderCopyFavs(sl, i)}
                 <Toggle label={`${sl.name} send bank select`} value={sl.sendBank} onChange={(v) => patchSound(i, { sendBank: v })} />
                 {sl.sendBank && (
                   <>
@@ -2036,6 +2222,7 @@ export default function App() {
                   </>
                 )}
                 <ActionButton label={`Send ${sl.name} sound now`} onPress={() => sendSound(sl)} />
+                {renderProbe(sl, i)}
               </View>
   );
 
@@ -3523,14 +3710,14 @@ export default function App() {
             </Section>
           )}
           {part === 'keys' && (
-            <Section inner title="Keys: sound">
+            <Section inner title="Keys: about the built-in sound">
               <Note>
                 The built-in sound is an electric piano (Rhodes style) with a soft tremolo. To use another app's electric piano or keyboard instead, switch off Play in the built-in sound under where it goes, and point that app at this channel.
               </Note>
             </Section>
           )}
           {part === 'dancer' && (
-            <Section inner title="MidiDancer: sound">
+            <Section inner title="MidiDancer: about the sound">
               <Note>
                 MidiDancer plays whatever sound its channel has in the other app. Choose the sound there, for example a ThumbJam slot on this channel.
               </Note>

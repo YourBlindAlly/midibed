@@ -48,7 +48,7 @@ describe('the FM layer (sizzle)', () => {
     const swift: string = fs.readFileSync(path.join(dir, 'MidiBedTestSynth.swift'), 'utf8');
     expect(swift).toContain('fmParams.initialize(from: [0, 0.5, 0.8, 1, 1.5, 0, 0.5, 0.8, 1, 1.5], count: 10)');
     expect(swift).toContain('func configureFM(_ values: [Float])');
-    expect(swift).toContain('startFM(part: 1, channel: channel, note: note, velocity: velocity)');
+    expect(swift).toContain('startFM(part: 1, channel: channel, note: note, velocity: velocity, gain: gain)');
     expect(swift).toContain('for i in 0..<fmCount { fmVoices[i].gate = false }');
     const engine: string = fs.readFileSync(path.join(dir, 'MidiBedEngine.swift'), 'utf8');
     expect(engine).toContain('func setFMLayer(json: String)');

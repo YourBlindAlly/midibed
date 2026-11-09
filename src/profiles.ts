@@ -28,6 +28,8 @@ export type Profile = {
   favorites?: string;
   /** False if the app switches banks with Bank Select MSB only (its LSB does nothing). */
   bankUsesLSB?: boolean;
+  /** How the app counts its sounds for the 'sound number' stepper: 0 program only, 1 bank MSB + program, 2 MSB + LSB + program. */
+  soundMode?: 0 | 1 | 2;
   /** CCs that start and stop a loop player (use the same number twice for a play toggle). */
   loopControls?: { startCC: number; stopCC: number };
   /** The control that sets this loop player's master loop volume (the mixer uses it for the loops part). */
@@ -61,6 +63,7 @@ export const PROFILES: Profile[] = [
       "From the developer's version 1.3 notes: pad filter cutoff is CC 74 and resonance is CC 71, the same defaults MidiBed uses. CC 7 is master pad volume, 91 pad reverb send, 18 and 19 delay, 20 crush, 21 lo-fi. Program Change switches kits and presets, and Bank Select MSB chooses between pad instruments and presets. In DrumJam, CC 11 is touch-pad velocity, not volume. CC 118 toggles play and CC 117 stops. Which channel each instrument answers on is not documented, so use the test hits.",
     loopControls: { startCC: 118, stopCC: 117 },
     loopVolumeCC: 85,
+    soundMode: 2,
     ccs: [
       { name: 'Pad filter cutoff', cc: 74 },
       { name: 'Pad filter resonance', cc: 71 },
@@ -98,6 +101,7 @@ export const PROFILES: Profile[] = [
       'Has MIDI learn on all knobs, bank and program change, and sustain pedal. No published list of CC numbers was found, so use MIDI learn with the test sweeps. Program numbers match what its screen shows. Favorites are your pad presets.',
     ccs: [],
     favorites: '12,16,20,26,39,55,63,75,80,82,99,113',
+    soundMode: 0,
   },
   {
     id: 'j6',
@@ -106,6 +110,7 @@ export const PROFILES: Profile[] = [
       'The newer version of Synth One. Tested by you: it has several banks and switches them with Bank Select MSB (CC 0); the LSB (CC 32) did nothing. Its presets are different from the original Synth One, so it keeps its own favorites list. Program numbering and CC numbers have not been checked.',
     ccs: [],
     bankUsesLSB: false,
+    soundMode: 1,
   },
   {
     id: 'modeld',
@@ -173,10 +178,10 @@ export function allProfiles(): Profile[] {
   return [...PROFILES, ...customProfiles];
 }
 
-export type ProfileRole = 'drums' | 'drone' | 'pad' | 'loops';
+export type ProfileRole = 'drums' | 'drone' | 'pad' | 'loops' | 'keys' | 'dancer' | 'weave1' | 'weave2';
 export type ProfileChoice = Record<ProfileRole, string>;
 
-export const defaultProfileChoice: ProfileChoice = { drums: 'gm', drone: 'none', pad: 'synthone', loops: 'drumjam' };
+export const defaultProfileChoice: ProfileChoice = { drums: 'gm', drone: 'none', pad: 'synthone', loops: 'drumjam', keys: 'none', dancer: 'none', weave1: 'none', weave2: 'none' };
 
 export function getProfile(id: string): Profile {
   return allProfiles().find((p) => p.id === id) ?? PROFILES[0];
@@ -192,7 +197,7 @@ type RoutingView = {
   drone: { channel: number };
   pad: { channel: number };
   loops: { channel: number };
-  profiles: ProfileChoice;
+  profiles: Pick<ProfileChoice, 'drums' | 'drone' | 'pad' | 'loops'>;
 };
 
 /** Which profile applies to a MIDI channel, judged by what is routed there. Drums win a shared channel. */

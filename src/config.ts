@@ -40,7 +40,7 @@ import { cleanCustom, countOf, hasStepExtras, maskOf } from './stepedit';
 import { HAT_VOICES } from './drumvoice';
 import type { MidiControlState } from './midicontrol';
 import { MixerState, defaultMixer } from './mixer';
-import { Favorite, addFav, favsFromPrograms, parseFavMap, stringifyFavMap } from './soundFavs';
+import { Favorite, addFav, favsFromPrograms, parseFavMap, spreadSharedFavs, stringifyFavMap } from './soundFavs';
 
 export type DrumState = {
   name: string;
@@ -170,7 +170,14 @@ export type SoundSlot = {
   bankLSB: number; // CC 32
   /** Older style (program numbers only). Now lifted into BedState.soundFavs at load and left empty. */
   favorites: string;
+  /** False for the newer slots (Keys, MidiDancer, the MidiWeave lines) until you choose a sound there: a journey change sends nothing to a slot you never set. */
+  managed: boolean;
 };
+
+/** The sound slots, in order: the first three came first, the rest were added later. */
+export const SLOT_NAMES = ['Bass drone', 'Percussion', 'Chord pad', 'Keys', 'MidiDancer', 'MidiWeave line 1', 'MidiWeave line 2'];
+/** The three slots that existed when favorites were shared per app. */
+export const ORIGINAL_SLOT_NAMES = SLOT_NAMES.slice(0, 3);
 
 /** Valid, de-duplicated, sorted program numbers from a favorites string. */
 export function parseFavorites(text: string): number[] {
@@ -326,8 +333,10 @@ export type BedState = {
   ports: PortsState;
   /** Apps added by the user (JSON list of {id, name}); they get their own favorites. See profiles.ts. */
   customApps: string;
-  /** Sound favorites per app (profile id), as JSON; see soundFavs.ts. Global, not saved in a scene or journey. */
+  /** Sound favorites per part and app (`app|Part`, see favKey), as JSON; see soundFavs.ts. Global, not saved in a scene or journey. */
   soundFavs: string;
+  /** How each app counts its sounds for the sound number stepper, as JSON {appId: 0|1|2}; see soundnumber.ts. Global. */
+  soundModes: string;
   /** Grooves the player saved or loaded from a file, as JSON (src/grooves.ts). Global. */
   userGrooves: string;
   /** Rhythms loaded from a file, as JSON; appended to the library at run time (src/rhythms.ts). Global. */
@@ -417,7 +426,7 @@ export type BedState = {
 };
 
 /** The sound choices a journey remembers for each sound slot (not the routing). */
-export type JourneySound = Pick<SoundSlot, 'program' | 'sendBank' | 'bankMSB' | 'bankLSB'>;
+export type JourneySound = Pick<SoundSlot, 'program' | 'sendBank' | 'bankMSB' | 'bankLSB' | 'managed'>;
 
 /**
  * A journey: a named set of scenes with its own key and tempo (for example "Native flute,
@@ -452,7 +461,7 @@ export type SceneData = {
   filterPreset: number;
   dancer: Omit<DancerState, 'channel'>;
   keys: Omit<KeysState, 'channel'>;
-  weave: Omit<WeaveState, 'channel'>;
+  weave: Omit<WeaveState, 'channel' | 'channel2'>;
   /** Semitones above the journey key; the scene's home note (see keyRoot). */
   keyOffset: number;
   swing: number;
@@ -476,7 +485,7 @@ export function captureScene(s: SceneSource): SceneData {
   const { channel: _padChannel, ...pad } = s.pad;
   const { channel: _dancerChannel, ...dancer } = s.dancer;
   const { channel: _keysChannel, ...keys } = s.keys;
-  const { channel: _weaveChannel, ...weave } = s.weave;
+  const { channel: _weaveChannel, channel2: _weaveChannel2, ...weave } = s.weave;
   return {
     fill: { ...s.fill },
     evolve: { ...s.evolve },
@@ -686,7 +695,22 @@ export function restoreDrumPatterns(s: BedState, memory: DrumPatternMemory): Bed
 
 /** Which app (profile id) a sound slot talks to: the slot's role decides. */
 export function slotProfileId(s: Pick<BedState, 'profiles'>, slotName: string): string {
-  return slotName === 'Bass drone' ? s.profiles.drone : slotName === 'Percussion' ? s.profiles.drums : s.profiles.pad;
+  switch (slotName) {
+    case 'Bass drone':
+      return s.profiles.drone;
+    case 'Percussion':
+      return s.profiles.drums;
+    case 'Keys':
+      return s.profiles.keys;
+    case 'MidiDancer':
+      return s.profiles.dancer;
+    case 'MidiWeave line 1':
+      return s.profiles.weave1;
+    case 'MidiWeave line 2':
+      return s.profiles.weave2;
+    default:
+      return s.profiles.pad;
+  }
 }
 
 /** Make `fav` the sound of slot `i` (program and bank). */
@@ -767,7 +791,7 @@ export function captureJourney(s: BedState): Journey {
     bpm: s.bpm,
     activeScene: s.activeScene,
     scenes: s.scenes.map((sc, i) => (i === s.activeScene ? captureScene(s) : sc)),
-    sounds: s.sounds.map((sl) => ({ program: sl.program, sendBank: sl.sendBank, bankMSB: sl.bankMSB, bankLSB: sl.bankLSB })),
+    sounds: s.sounds.map((sl) => ({ program: sl.program, sendBank: sl.sendBank, bankMSB: sl.bankMSB, bankLSB: sl.bankLSB, managed: sl.managed })),
   };
 }
 
@@ -876,7 +900,8 @@ const baseState: Omit<BedState, 'scenes' | 'activeScene' | 'journeys' | 'activeJ
   userGrooves: '[]',
   userRhythms: '[]',
   grooveThin: 0,
-  soundFavs: stringifyFavMap({ synthone: favsFromPrograms(parseFavorites(getProfile('synthone').favorites ?? '')) }),
+  soundFavs: spreadSharedFavs(stringifyFavMap({ synthone: favsFromPrograms(parseFavorites(getProfile('synthone').favorites ?? '')) }), ORIGINAL_SLOT_NAMES),
+  soundModes: '{}',
   dancer: defaultDancer,
   keys: defaultKeys,
   weave: defaultWeave,
@@ -983,11 +1008,16 @@ const baseState: Omit<BedState, 'scenes' | 'activeScene' | 'journeys' | 'activeJ
     barsPerChord: 2,
   },
   sounds: [
-    { name: 'Bass drone', channel: 0, program: 0, sendBank: false, bankMSB: 0, bankLSB: 0, favorites: '' },
-    { name: 'Percussion', channel: 9, program: 0, sendBank: false, bankMSB: 0, bankLSB: 0, favorites: '' },
+    { name: 'Bass drone', channel: 0, program: 0, sendBank: false, bankMSB: 0, bankLSB: 0, favorites: '', managed: true },
+    { name: 'Percussion', channel: 9, program: 0, sendBank: false, bankMSB: 0, bankLSB: 0, favorites: '', managed: true },
     // New slots go at the END so settings saved by earlier versions keep their positions.
     // Favorites are Rusty's good Synth One pad presets (Synth One's own numbers).
-    { name: 'Chord pad', channel: 1, program: 12, sendBank: false, bankMSB: 0, bankLSB: 0, favorites: '' },
+    { name: 'Chord pad', channel: 1, program: 12, sendBank: false, bankMSB: 0, bankLSB: 0, favorites: '', managed: true },
+    // The channel of these four is the part's own (the Keys', MidiDancer's, the line's): the one here is not used.
+    { name: 'Keys', channel: 4, program: 0, sendBank: false, bankMSB: 0, bankLSB: 0, favorites: '', managed: false },
+    { name: 'MidiDancer', channel: 3, program: 0, sendBank: false, bankMSB: 0, bankLSB: 0, favorites: '', managed: false },
+    { name: 'MidiWeave line 1', channel: 5, program: 0, sendBank: false, bankMSB: 0, bankLSB: 0, favorites: '', managed: false },
+    { name: 'MidiWeave line 2', channel: 7, program: 0, sendBank: false, bankMSB: 0, bankLSB: 0, favorites: '', managed: false },
   ],
 };
 
@@ -1111,10 +1141,18 @@ function keysForEngine(s: BedState) {
 }
 
 /** A scene's MidiWeave settings laid over the live ones (a scene saved before MidiWeave existed gets it switched off). */
-export function mergeWeave(live: WeaveState, saved?: Partial<Omit<WeaveState, 'channel'>>): WeaveState {
-  const base = saved ? { ...live, ...saved } : { ...defaultWeave, channel: live.channel };
+export function mergeWeave(live: WeaveState, saved?: Partial<Omit<WeaveState, 'channel' | 'channel2'>>): WeaveState {
+  const base = saved ? { ...live, ...saved } : { ...defaultWeave, channel: live.channel, channel2: live.channel2 };
   const lines = defaultWeave.lines.map((d, i) => ({ ...d, ...((saved?.lines ?? [])[i] ?? {}) })) as WeaveLine[];
-  return { ...base, channel: live.channel, lines };
+  return { ...base, channel: live.channel, channel2: live.channel2, lines };
+}
+
+/** The MIDI channel line `li` plays on: the Keys', the FM voice's, or the line's own channel for another app. */
+export function weaveLineChannel(s: Pick<BedState, 'weave' | 'keys' | 'fmVoice'>, li: number): number {
+  const l = s.weave.lines[li];
+  if (!l || l.sound === 0) return s.keys.channel;
+  if (l.sound === 1) return s.fmVoice.channel;
+  return li === 0 ? s.weave.channel : s.weave.channel2;
 }
 
 /** MidiWeave as the engine takes it: sent only while the layer is on, so nothing else about the settings changes. */
@@ -1143,9 +1181,11 @@ function weaveForEngine(s: BedState) {
           voiceLead: true,
         })
       : [],
-    lines: w.lines.map((l) => ({
+    lines: w.lines.map((l, li) => ({
       on: l.on,
-      channel: l.sound === 0 ? s.keys.channel : l.sound === 1 ? s.fmVoice.channel : w.channel,
+      channel: weaveLineChannel(s, li),
+      sound: l.sound,
+      level: Math.max(0, Math.min(100, Math.round(l.level))),
       steps: lineSteps(l),
       mask: hitsMask(lineHits(l)),
       degrees: lineDegrees(l),
@@ -1494,7 +1534,8 @@ export function migrateState(rawInput0: unknown): BedState {
       soundFavs = addFav(soundFavs, slotProfileId(live, sl.name), { name: '', program, sendBank: false, bankMSB: 0, bankLSB: 0 });
     }
   }
-  live.soundFavs = stringifyFavMap(parseFavMap(soundFavs));
+  // Each part keeps its own favorites for an app: give the first three a copy of every list that used to be shared.
+  live.soundFavs = spreadSharedFavs(stringifyFavMap(parseFavMap(soundFavs)), ORIGINAL_SLOT_NAMES);
   live.sounds = live.sounds.map((sl) => ({ ...sl, favorites: '' }));
   // Journeys: settings saved before they existed become "Journey 1". The live settings ARE the
   // active journey; the others are merged against a default journey so new fields get defaults.

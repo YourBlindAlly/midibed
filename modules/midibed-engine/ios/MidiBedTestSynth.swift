@@ -32,6 +32,8 @@ final class MidiBedTestSynth {
     var time: Double = 0
     /// The flush count when it was posted (events from before a flush are dropped).
     var epoch: Int = 0
+    /// A volume for this one note (the electric piano and the FM voice use it; 1 = unchanged). MidiWeave's line level.
+    var gain: Float = 1
   }
 
   private struct PadVoice {
@@ -63,6 +65,7 @@ final class MidiBedTestSynth {
     var rel: Float = 1    // release gain
     var velocity: Float = 0
     var channel: UInt8 = 0
+    var gain: Float = 1   // this note's own volume (MidiWeave line level)
   }
 
   /// One note of the FM layer (sizzle): a sine carrier an octave or so above the note, phase-modulated by two modulators
@@ -85,6 +88,7 @@ final class MidiBedTestSynth {
     var velocity: Float = 0
     var channel: UInt8 = 0
     var rel: Float = 1    // release gain (the standalone FM voice)
+    var gain: Float = 1   // this note's own volume (MidiWeave line level)
   }
 
   /// One drum hit. `kind`: 0 kick, 1 snare, 2 rim click, 3 clap, 4 closed hat, 5 open hat, 6 sharp shaker (cabasa-like), 7 tom,
@@ -660,11 +664,11 @@ final class MidiBedTestSynth {
   /// Called from the control side with raw MIDI bytes.
   /// Queue a MIDI event for the synth. `at` is the engine-clock time it should be heard at (0 = as soon as
   /// possible); the audio thread applies it on that exact sample.
-  func post(status: UInt8, d1: UInt8, d2: UInt8, at: Double = 0) {
+  func post(status: UInt8, d1: UInt8, d2: UInt8, at: Double = 0, gain: Float = 1) {
     os_unfair_lock_lock(lock)
     let next = (writeIndex + 1) % capacity
     if next != readIndex {
-      ring[writeIndex] = Event(status: status, d1: d1, d2: d2, time: at, epoch: epoch)
+      ring[writeIndex] = Event(status: status, d1: d1, d2: d2, time: at, epoch: epoch, gain: gain)
       writeIndex = next
     }
     os_unfair_lock_unlock(lock)
@@ -760,7 +764,7 @@ final class MidiBedTestSynth {
       if isBass {
         bass.noteOn(note: Int(e.d1), velocity: Float(e.d2) / 127)
       } else {
-        noteOn(channel: channel, note: Int(e.d1), velocity: Float(e.d2) / 127)
+        noteOn(channel: channel, note: Int(e.d1), velocity: Float(e.d2) / 127, gain: e.gain)
       }
     case 0x80, 0x90:
       if isBass { bass.noteOff(note: Int(e.d1)) } else { noteOff(channel: channel, note: Int(e.d1)) }
@@ -783,7 +787,7 @@ final class MidiBedTestSynth {
     }
   }
 
-  private func noteOn(channel: UInt8, note: Int, velocity: Float) {
+  private func noteOn(channel: UInt8, note: Int, velocity: Float, gain: Float = 1) {
     if channel == 9 {
       var v = DrumVoice(active: true, kind: 8, t: 0, velocity: velocity)
       let patch = drumPatches[max(0, min(127, note))]
@@ -878,7 +882,7 @@ final class MidiBedTestSynth {
       return
     }
     if Int(channel) == fmChannel {
-      startFM(part: 2, channel: channel, note: note, velocity: velocity)
+      startFM(part: 2, channel: channel, note: note, velocity: velocity, gain: gain)
       return
     }
     if Int(channel) == keysChannel {
@@ -895,8 +899,8 @@ final class MidiBedTestSynth {
           }
         }
       }
-      keysVoices[kslot] = KeysVoice(active: true, gate: true, note: note, phase: 0, phaseB: 0, phaseT: 0, t: 0, rel: 1, velocity: velocity, channel: channel)
-      startFM(part: 1, channel: channel, note: note, velocity: velocity)
+      keysVoices[kslot] = KeysVoice(active: true, gate: true, note: note, phase: 0, phaseB: 0, phaseT: 0, t: 0, rel: 1, velocity: velocity, channel: channel, gain: gain)
+      startFM(part: 1, channel: channel, note: note, velocity: velocity, gain: gain)
       return
     }
     if partOfChannel[Int(channel)] == 1 { startFM(part: 0, channel: channel, note: note, velocity: velocity) }
@@ -919,7 +923,7 @@ final class MidiBedTestSynth {
   }
 
   /// Start a note of the FM layer on a part, if that part's layer is switched on (level above 0).
-  private func startFM(part: Int, channel: UInt8, note: Int, velocity: Float) {
+  private func startFM(part: Int, channel: UInt8, note: Int, velocity: Float, gain: Float = 1) {
     guard part == 2 || fmParams[part * 5] > 0.001 else { return }
     var slot = -1
     for i in 0..<fmCount where !fmVoices[i].active { slot = i; break }
@@ -934,7 +938,7 @@ final class MidiBedTestSynth {
         }
       }
     }
-    fmVoices[slot] = FMVoice(active: true, gate: true, part: part, note: note, phaseC: 0, phaseA: 0, phaseB: 0.31, phaseS: 0.77, t: 0, env: 0, velocity: velocity, channel: channel)
+    fmVoices[slot] = FMVoice(active: true, gate: true, part: part, note: note, phaseC: 0, phaseA: 0, phaseB: 0.31, phaseS: 0.77, t: 0, env: 0, velocity: velocity, channel: channel, gain: gain)
   }
 
   private func noteOff(channel: UInt8, note: Int) {
@@ -1348,7 +1352,7 @@ final class MidiBedTestSynth {
         if !keysVoices[i].gate { keysVoices[i].rel *= keysRelease }
         keysVoices[i].t += dt
         let ka: Float = kAttack > 0 ? min(1, kt / kAttack) : 1
-        keysRaw += ky * kamp * ka * keysVoices[i].rel * (0.35 + 0.65 * kv) * 0.2 * expCurrent[Int(keysVoices[i].channel)]
+        keysRaw += ky * kamp * ka * keysVoices[i].rel * (0.35 + 0.65 * kv) * 0.2 * keysVoices[i].gain * expCurrent[Int(keysVoices[i].channel)]
         if kamp * keysVoices[i].rel < 0.0003 { keysVoices[i].active = false }
       }
       keysLP += kLPcoef * (keysRaw - keysLP)
@@ -1388,7 +1392,7 @@ final class MidiBedTestSynth {
           if !fmVoices[i].gate { fmVoices[i].rel *= expf(-dt / 0.12) }
           let amp = expf(-t / decayS) * min(1, t / 0.003) * fmVoices[i].rel
           fmVoices[i].t += dt
-          fmVoiceRaw += y * amp * (0.35 + 0.65 * fmVoices[i].velocity) * lv * 0.14 * expCurrent[Int(fmVoices[i].channel)]
+          fmVoiceRaw += y * amp * (0.35 + 0.65 * fmVoices[i].velocity) * lv * 0.14 * fmVoices[i].gain * expCurrent[Int(fmVoices[i].channel)]
           if amp < 0.0005 && t > 0.01 { fmVoices[i].active = false }
           continue
         }
@@ -1420,7 +1424,7 @@ final class MidiBedTestSynth {
         }
         let amp = fmVoices[i].env
         fmVoices[i].t += dt
-        let out = y * amp * (0.35 + 0.65 * fmVoices[i].velocity) * lv * 0.12 * expCurrent[Int(fmVoices[i].channel)]
+        let out = y * amp * (0.35 + 0.65 * fmVoices[i].velocity) * lv * 0.12 * fmVoices[i].gain * expCurrent[Int(fmVoices[i].channel)]
         if part == 0 { fmPadRaw += out } else { fmKeysRaw += out }
         if amp < 0.0005 && (!fmVoices[i].gate || (part == 1 && t > 0.2)) { fmVoices[i].active = false }
       }

@@ -299,6 +299,8 @@ struct MidiBedFillConfig: Decodable {
 struct MidiBedWeaveLine: Decodable {
   var on: Bool
   var channel: Int          // the MIDI channel this line plays on (the Keys', the FM voice's or another app's)
+  var sound: Int?           // 0 the Keys' piano, 1 the FM voice, 2 another app
+  var level: Int?           // 0...100: this line's own volume (100 = unchanged)
   var steps: Int
   var mask: Int             // bit n set = step n plays (rotation already applied)
   var degrees: [Int]        // a scale degree (or chord tone) for every step
@@ -495,6 +497,7 @@ final class MidiBedEngine {
     var d1: UInt8
     var d2: UInt8
     var port: Int = 0 // 1 = the loops app's own MIDI source (when the loops use their own port)
+    var gain: Float = 1 // the built-in sound's volume for this one note (MidiWeave line level)
   }
   private var pending: [Pending] = []
 
@@ -1827,6 +1830,10 @@ final class MidiBedEngine {
       note = max(0, min(127, note))
 
       var vel = Double(line.velocity)
+      // The line's own level: a real volume on the built-in sounds, a gentler velocity for another app.
+      let levelFrac = Double(max(0, min(100, line.level ?? 100))) / 100
+      let external = (line.sound ?? 0) == 2
+      if external { vel *= levelFrac }
       if local % 4 == 0 { vel *= 1.12 }
       vel *= 1 - 0.1 * Double.random(in: 0..<1, using: &rng)
       vel *= endFade
@@ -1842,7 +1849,8 @@ final class MidiBedEngine {
       let start = time + swing
       let ch = UInt8(max(0, min(15, line.channel)))
       let nb = UInt8(note)
-      pending.append(Pending(time: start, status: 0x90 | ch, d1: nb, d2: UInt8(max(1, min(127, Int(vel))))))
+      guard levelFrac > 0 else { continue }
+      pending.append(Pending(time: start, status: 0x90 | ch, d1: nb, d2: UInt8(max(1, min(127, Int(vel)))), gain: external ? 1 : Float(levelFrac)))
       pending.append(Pending(time: start + length, status: 0x80 | ch, d1: nb, d2: 0))
     }
   }
@@ -3571,7 +3579,7 @@ final class MidiBedEngine {
     pending = later
     // Time order, and events with the same time keep the order they were made in (note-off before note-on).
     let order = due.indices.sorted { due[$0].time < due[$1].time || (due[$0].time == due[$1].time && $0 < $1) }
-    for k in order { emit(due[k].status, due[k].d1, due[k].d2, port: due[k].port, at: due[k].time) }
+    for k in order { emit(due[k].status, due[k].d1, due[k].d2, port: due[k].port, at: due[k].time, gain: due[k].gain) }
   }
 
   /// Send the held MIDI whose time has come.
@@ -3619,7 +3627,7 @@ final class MidiBedEngine {
   /// Send one message. `when` is the engine-clock time it was meant for (a note's own time); without it, now. With
   /// tight timing the message is heard (and sent as MIDI) a short fixed lead after that time: the built-in sound
   /// then plays it on its exact sample, and the MIDI is held back by the same lead so everything stays in step.
-  private func emit(_ status: UInt8, _ d1: UInt8, _ d2: UInt8, port: Int = 0, at when: Double? = nil) {
+  private func emit(_ status: UInt8, _ d1: UInt8, _ d2: UInt8, port: Int = 0, at when: Double? = nil, gain: Float = 1) {
     if recState == 2 && port != 1 && status < 0xF0 {
       recorder.add(time: when ?? eventTime ?? ProcessInfo.processInfo.systemUptime, status: status, d1: d1, d2: d2)
     }
@@ -3666,7 +3674,7 @@ final class MidiBedEngine {
     // Loop messages are for the loops app, not the built-in sound.
     if port == 1 { return }
     let synthTime = tight ? playAt : 0
-    if (config?.synthOut ?? true) && (channelSynth[ch] || release) { synth.post(status: status, d1: d1, d2: d2, at: synthTime) }
+    if (config?.synthOut ?? true) && (channelSynth[ch] || release) { synth.post(status: status, d1: d1, d2: d2, at: synthTime, gain: gain) }
     // Note-offs and all-notes-off must always reach the synth even if the
     // switch was just turned off, or a pad could hang. It ignores them harmlessly.
     else if (status & 0xF0) == 0x80 || ((status & 0xF0) == 0xB0 && d1 == 123) {

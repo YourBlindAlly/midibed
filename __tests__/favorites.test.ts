@@ -25,7 +25,7 @@ describe('sound favorites', () => {
   it('adds the new slot to old saved settings and keeps their existing slots in place', () => {
     const old = { sounds: [{ name: 'Drone synth', program: 7 }, { name: 'Percussion', channel: 9 }] };
     const s = migrateState(old);
-    expect(s.sounds).toHaveLength(3);
+    expect(s.sounds).toHaveLength(7);
     expect(s.sounds[0].program).toBe(7);
     expect(s.sounds[0].favorites).toBe('');
     expect(s.sounds[2].name).toBe('Chord pad');

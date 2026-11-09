@@ -41,6 +41,37 @@ export function sameFavorite(a: Favorite, b: Favorite): boolean {
   return !a.sendBank || (a.bankMSB === b.bankMSB && a.bankLSB === b.bankLSB);
 }
 
+/** The key of one part's list for one app: each part (and each MidiWeave line) keeps its own favorites. */
+export function favKey(appId: string, slotName: string): string {
+  return `${appId}|${slotName}`;
+}
+
+/**
+ * Older settings kept ONE list per app, shared by every part that used it. Give each of the named parts its own copy of
+ * every shared list (only where it does not have one yet), so nothing is lost and they can then be edited separately.
+ */
+export function spreadSharedFavs(json: string, slotNames: string[]): string {
+  const map = parseFavMap(json);
+  for (const id of Object.keys(map)) {
+    if (id.includes('|')) continue;
+    for (const slot of slotNames) {
+      const key = favKey(id, slot);
+      if (map[key] === undefined) map[key] = [...map[id]];
+    }
+  }
+  return stringifyFavMap(map);
+}
+
+/** Add every favorite in one list to another (skipping ones already there). */
+export function copyFavs(json: string, fromKey: string, toKey: string): string {
+  const map = parseFavMap(json);
+  const from = map[fromKey] ?? [];
+  const to = [...(map[toKey] ?? [])];
+  for (const f of from) if (!to.some((t) => sameFavorite(t, f))) to.push({ ...f });
+  map[toKey] = sorted(to).slice(0, MAX_FAVORITES);
+  return stringifyFavMap(map);
+}
+
 /** Sorted by bank, then program, so stepping goes in a predictable order. */
 function sorted(list: Favorite[]): Favorite[] {
   return [...list].sort(
