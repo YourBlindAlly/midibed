@@ -132,6 +132,8 @@ import {
   stepDrumNote,
 } from './src/profiles';
 import { loadState, saveState } from './src/storage';
+import { BeatCounter } from './src/BeatCounter';
+import { focusSoon, makeReturnWatcher } from './src/focus';
 import { PHASE_NAMES } from './src/wander';
 import {
   NOISE_COLOR_NAMES,
@@ -147,9 +149,10 @@ import {
   recurringSpacing,
 } from './src/transitions';
 import { Pager } from './src/Pager';
-import { TabBar, TabId, neighborTab, tabAnnouncement } from './src/tabs';
+import { TABS, TabBar, TabId, neighborTab, tabAnnouncement, tabIndex } from './src/tabs';
 
 const KEEP_AWAKE_TAG = 'midibed-playing';
+const UNREADABLE_FILE_NAME = 'MidiBed settings that did not load.json';
 // Speak a short status after a user action. Kept off the main path and wrapped so a
 // missing screen reader (tests, web) can never break the app.
 function announceLater(message: string, delay = 400) {
@@ -180,9 +183,11 @@ const fadeText = (v: number) => (v === 0 ? 'none' : `${(v / 10).toFixed(1)} seco
 
 export default function App() {
   const [state, setState] = useState<BedState>(defaultState);
+  // Where VoiceOver is sent: Play when the app opens or comes back, the tab's heading after a three-finger swipe.
+  const playRef = useRef<View>(null);
+  const tabHeadingRef = useRef<View>(null);
   const [ready, setReady] = useState(false);
   const [playing, setPlaying] = useState(false);
-  const [position, setPosition] = useState('1.1');
   const programTimers = useRef<Record<number, ReturnType<typeof setTimeout>>>({});
   // A scene switch is pushed to the engine "queued" so it lands on a bar line.
   const queueNextApply = useRef(false);
@@ -204,9 +209,43 @@ export default function App() {
   // Load saved settings once. Saving is held back until this finishes so the
   // defaults can never overwrite what is stored.
   useEffect(() => {
-    loadState().then((s) => {
-      setState(s);
+    loadState().then((r) => {
+      setState(r.state);
       setReady(true);
+      if (r.status === 'ok') {
+        // VoiceOver often starts in the status bar, where the two-finger double tap cannot reach the app.
+        focusSoon(playRef);
+        return;
+      }
+      // The settings would not load. They are kept aside; a copy also goes in the backup folder so it can be repaired.
+      let copied = false;
+      if (r.unreadable && fsApi) {
+        try {
+          const dir = new fsApi.Directory(fsApi.Paths.document, 'backup');
+          dir.create({ intermediates: true, idempotent: true });
+          const file = new fsApi.File(dir, UNREADABLE_FILE_NAME);
+          file.create({ overwrite: true });
+          file.write(r.unreadable);
+          copied = true;
+        } catch {
+          // still kept in the app's own storage
+        }
+      }
+      Alert.alert(
+        'Your settings did not load',
+        [
+          r.status === 'previous'
+            ? 'MidiBed has gone back to your settings from the last time it opened properly. Your latest changes may be missing.'
+            : 'MidiBed has opened with its starting settings.',
+          r.status === 'locked'
+            ? 'To keep your own settings safe, nothing you change now will be saved. Close MidiBed completely and open it again.'
+            : 'The settings that did not load have been kept, not deleted.',
+          copied ? `A copy called ${UNREADABLE_FILE_NAME} is in the backup folder of the MidiBed folder in the Files app.` : '',
+        ]
+          .filter(Boolean)
+          .join(' '),
+        [{ text: 'OK', onPress: () => focusSoon(playRef) }],
+      );
     });
   }, []);
 
@@ -227,6 +266,8 @@ export default function App() {
   // Always-current copy of the settings for event handlers that outlive a render.
   const latest = useRef(state);
   latest.current = state;
+  const readyRef = useRef(false);
+  readyRef.current = ready;
   const lastWarned = useRef('');
 
   // The engine needs every scene to be able to move on by itself. A short pause avoids
@@ -252,6 +293,8 @@ export default function App() {
         lastWarned.current = '';
       }
       if (e.reason === 'auto' && latest.current.activeScene !== e.index) {
+        // Controls may come or go without a gesture: only act if the one VoiceOver is on disappears.
+        refreshSoon(true);
         // The engine has already moved to this scene: follow it, without asking it to switch again.
         setState((s) => switchScene(s, e.index));
         if (latest.current.announce) announceLater(sceneLabel(latest.current, e.index), 100);
@@ -383,7 +426,6 @@ export default function App() {
     const offEnding = onEnding((e) => setEndingBars(e.reason === 'end' ? 0 : e.barsLeft));
     const offEnded = onEnded(() => {
       setPlaying(false);
-      setPosition('1.1');
       motionRef.current = { bass: false, pad: false, drums: false };
       setMotionNow(motionRef.current);
       setAdvanceInfo({ barsLeft: 0, target: -1 });
@@ -417,16 +459,19 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    return onBeat(({ bar, beat }) => {
-      setPosition(`${bar}.${beat}`);
+    return onBeat(({ beat }) => {
       // A queued scene switch lands on beat 1 of a bar.
       if (beat === 1) setQueuedScene(null);
     });
   }, []);
 
   useEffect(() => {
+    const watchReturn = makeReturnWatcher(() => focusSoon(playRef));
     const sub = AppState.addEventListener('change', (s) => {
       if (s === 'active') engine.reclaimKeys();
+      // Leaving the app: save now rather than in a moment, in case iOS closes it.
+      if (s === 'background' && readyRef.current) void saveState(latest.current);
+      watchReturn(s);
     });
     return () => sub.remove();
   }, []);
@@ -449,7 +494,6 @@ export default function App() {
   const resetAfterStop = () => {
     setPlaying(false);
     setState((s) => (s.stayHere || s.chordHold ? { ...s, stayHere: false, chordHold: false } : s));
-    setPosition('1.1');
     motionRef.current = { bass: false, pad: false, drums: false };
     setMotionNow(motionRef.current);
     setAdvanceInfo({ barsLeft: 0, target: -1 });
@@ -484,7 +528,9 @@ export default function App() {
   const selectTab = (id: TabId, announce = false) => {
     setTab(id);
     engine.reclaimKeys();
-    if (announce) announceLater(tabAnnouncement(id), 400);
+    // After a three-finger swipe the control VoiceOver was on may be gone: land on the new tab's heading, which says
+    // which tab it is.
+    if (announce) focusSoon(tabHeadingRef, 400);
   };
   const handlePage = (direction: 'next' | 'previous') => selectTab(neighborTab(tab, direction), true);
 
@@ -2179,7 +2225,7 @@ export default function App() {
                               value={favNames[i] ?? ''}
                               onChangeText={(v) => setFavNames((n) => ({ ...n, [i]: v }))}
                               accessibilityLabel={`${sl.name} favorite name, optional`}
-                              accessibilityHint="Optional. Type a name, then use the add button"
+                              accessibilityHint={state.readHints ? "Optional. Type a name, then use the add button" : undefined}
                               maxLength={40}
                               autoCorrect={false}
                               placeholderTextColor={colors.dim}
@@ -2227,6 +2273,7 @@ export default function App() {
   );
 
   return (
+    <HelpContext.Provider value={{ notes: state.showNotes, hints: state.readHints }}>
     <SafeAreaProvider>
       <SafeAreaView style={styles.safe} edges={['top', 'bottom']}>
         <StatusBar style="light" />
@@ -2241,6 +2288,7 @@ export default function App() {
           )}
 
           <Pressable
+            ref={playRef}
             hitSlop={{ top: 12, bottom: 12, left: 12, right: 12 }}
             style={[styles.play, playing && { backgroundColor: '#7d2f2f' }]}
             accessibilityRole="button"
@@ -2257,7 +2305,7 @@ export default function App() {
               (it changes every beat, so VoiceOver skips it). */}
           <View accessible accessibilityLabel="Journey" accessibilityValue={{ text: state.journeyName }} style={styles.positionBox}>
             <Text style={styles.note}>{state.journeyName}</Text>
-            <Text style={styles.position} accessibilityElementsHidden importantForAccessibility="no">{position}</Text>
+            <BeatCounter playing={playing} style={styles.position} />
           </View>
           {playing && endingBars !== null && endingBars > 0 && (
             <View accessible accessibilityLabel="Ending" accessibilityValue={{ text: barsLeftText(endingBars) }}>
@@ -2276,7 +2324,7 @@ export default function App() {
                     accessibilityRole="button"
                     accessibilityLabel={sceneLabel(state, i)}
                     accessibilityState={{ selected: active }}
-                    accessibilityHint={active ? 'Current scene' : 'Switches at the next bar while playing'}
+                    accessibilityHint={!state.readHints ? undefined : active ? 'Current scene' : 'Switches at the next bar while playing'}
                     onPress={() => goToScene(i)}
                   >
                     <Text style={[styles.sceneText, active && styles.sceneTextOn]}>{i + 1}</Text>
@@ -2311,9 +2359,11 @@ export default function App() {
               <Text style={styles.note}>{advanceSentence}</Text>
             </View>
             </View>
-            <HelpContext.Provider value={{ notes: state.showNotes, hints: state.readHints }}>
             <SectionUiContext.Provider value={sectionUiValue}>
             <ScrollView key={tab} style={styles.fill} contentContainerStyle={styles.scroll}>
+          <View ref={tabHeadingRef} accessible accessibilityRole="header" accessibilityLabel={tabAnnouncement(tab)}>
+            <Text style={styles.tabHeading}>{TABS[tabIndex(tab)].label}</Text>
+          </View>
           <ActionButton label="Collapse all sections" hint="Closes every group on this screen, so you can open just the ones you want" onPress={() => patch({ sectionUi: JSON.stringify(collapseAll) })} />
           <ActionButton label="Expand all sections" onPress={() => patch({ sectionUi: JSON.stringify(expandAll) })} />
           {tab === 'live' && (
@@ -2338,7 +2388,7 @@ export default function App() {
                 value={state.journeyName}
                 onChangeText={(v) => setState((s) => renameJourney(s, v))}
                 accessibilityLabel="Journey name"
-                accessibilityHint="Double tap to edit the name of this journey"
+                accessibilityHint={state.readHints ? "Double tap to edit the name of this journey" : undefined}
                 maxLength={40}
                 autoCorrect={false}
                 placeholderTextColor={colors.dim}
@@ -2986,7 +3036,7 @@ export default function App() {
                 value={grooveName}
                 onChangeText={setGrooveName}
                 accessibilityLabel="Name for my groove"
-                accessibilityHint="Type a name, then use the save button. Leave it empty for a number"
+                accessibilityHint={state.readHints ? "Type a name, then use the save button. Leave it empty for a number" : undefined}
                 maxLength={40}
                 autoCorrect={false}
                 placeholderTextColor={colors.dim}
@@ -3130,7 +3180,7 @@ export default function App() {
                     value={myRhythmName}
                     onChangeText={setMyRhythmName}
                     accessibilityLabel="Rhythm name"
-                    accessibilityHint="Double tap to type a name for the rhythm you save"
+                    accessibilityHint={state.readHints ? "Double tap to type a name for the rhythm you save" : undefined}
                     maxLength={36}
                     autoCorrect={false}
                     placeholder="My rhythm"
@@ -3825,7 +3875,7 @@ export default function App() {
                 value={loopText}
                 onChangeText={setLoopText}
                 accessibilityLabel="Loop name contains"
-                accessibilityHint="Type words such as conga or shaker. Every word must appear in the loop's name or folder"
+                accessibilityHint={state.readHints ? "Type words such as conga or shaker. Every word must appear in the loop's name or folder" : undefined}
                 autoCorrect={false}
                 autoCapitalize="none"
                 placeholderTextColor={colors.dim}
@@ -4198,7 +4248,7 @@ export default function App() {
                 value={state.sceneName}
                 onChangeText={(v) => setState((s) => renameScene(s, v))}
                 accessibilityLabel="Scene name, optional"
-                accessibilityHint="Double tap to give this scene a name, or leave it empty"
+                accessibilityHint={state.readHints ? "Double tap to give this scene a name, or leave it empty" : undefined}
                 maxLength={30}
                 autoCorrect={false}
                 placeholder={`Scene ${state.activeScene + 1}`}
@@ -5098,7 +5148,7 @@ export default function App() {
                 value={newAppName}
                 onChangeText={setNewAppName}
                 accessibilityLabel="New app name"
-                accessibilityHint="Type the name of an app, then use the add button"
+                accessibilityHint={state.readHints ? "Type the name of an app, then use the add button" : undefined}
                 maxLength={40}
                 autoCorrect={false}
                 placeholderTextColor={colors.dim}
@@ -5142,12 +5192,12 @@ export default function App() {
           )}
             </ScrollView>
             </SectionUiContext.Provider>
-            </HelpContext.Provider>
             <TabBar selected={tab} onSelect={(id) => selectTab(id)} />
           </View>
         </Pager>
       </SafeAreaView>
     </SafeAreaProvider>
+    </HelpContext.Provider>
   );
 }
 
@@ -5177,6 +5227,7 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     marginBottom: 10,
   },
+  tabHeading: { color: colors.text, fontSize: 24, fontWeight: '700', marginBottom: 8 },
   playText: { color: '#fff', fontSize: 26, fontWeight: '700' },
   sceneRow: { flexDirection: 'row', justifyContent: 'space-between', marginBottom: 6 },
   sceneBtn: {

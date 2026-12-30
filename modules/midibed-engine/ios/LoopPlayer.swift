@@ -55,6 +55,7 @@ final class LoopPlayer {
     var wantRepeats = 1
     var gain: Float = 0         // smoothed
     var target: Float = 0
+    var stopping = false        // fading out to a stop: a level change must not bring it back up
     var level: Float = 1
     var pan: Float = 0
     var fadeSec: Float = 0.01
@@ -73,6 +74,9 @@ final class LoopPlayer {
     var nextPath = ""
     var nextRaw: Buf?
     var swapPath = ""
+    // Audio a swap has replaced, let go of later on the control side: freeing it on the audio thread could click.
+    var spentRaw: Buf?
+    var spentStretched: Buf?
   }
 
   private var lanes = [Lane](repeating: Lane(), count: LoopPlayer.slots)
@@ -114,6 +118,10 @@ final class LoopPlayer {
   func load(lane: Int, path: String) {
     guard lane >= 0, lane < LoopPlayer.slots else { return }
     os_unfair_lock_lock(lock)
+    // Whatever this replaces is freed after the lock is released, so the audio thread is never kept waiting for it.
+    let replaced = [lanes[lane].raw, lanes[lane].stretched, lanes[lane].nextRaw, lanes[lane].spentRaw, lanes[lane].spentStretched]
+    lanes[lane].spentRaw = nil
+    lanes[lane].spentStretched = nil
     let same = lanes[lane].path == path
     var adopted = false
     if !same {
@@ -142,6 +150,7 @@ final class LoopPlayer {
       }
     }
     os_unfair_lock_unlock(lock)
+    withExtendedLifetime(replaced) {}
     if same || path.isEmpty { return }
     if adopted {
       loader.async { [weak self] in
@@ -166,12 +175,16 @@ final class LoopPlayer {
   func prepare(lane: Int, path: String) {
     guard lane >= 0, lane < LoopPlayer.slots, !path.isEmpty else { return }
     os_unfair_lock_lock(lock)
+    let replaced = [lanes[lane].nextRaw, lanes[lane].spentRaw, lanes[lane].spentStretched]
+    lanes[lane].spentRaw = nil
+    lanes[lane].spentStretched = nil
     let known = lanes[lane].nextPath == path || lanes[lane].path == path
     if !known {
       lanes[lane].nextPath = path
       lanes[lane].nextRaw = nil
     }
     os_unfair_lock_unlock(lock)
+    withExtendedLifetime(replaced) {}
     if known { return }
     loader.async { [weak self] in
       guard let self = self, let decoded = LoopPlayer.decode(path: path) else { return }
@@ -208,6 +221,8 @@ final class LoopPlayer {
   /// The prepared file becomes the lane's file (the lock is held).
   private func doSwap(_ lane: Int, _ path: String) {
     guard let nr = lanes[lane].nextRaw, lanes[lane].nextPath == path else { return }
+    lanes[lane].spentRaw = lanes[lane].raw
+    lanes[lane].spentStretched = lanes[lane].stretched
     lanes[lane].raw = nr
     lanes[lane].path = path
     lanes[lane].stretched = nil
@@ -251,7 +266,7 @@ final class LoopPlayer {
     os_unfair_lock_lock(lock)
     lanes[lane].level = max(0, min(4, level))
     lanes[lane].pan = max(-1, min(1, pan))
-    if lanes[lane].playing { lanes[lane].target = lanes[lane].level }
+    if lanes[lane].playing && !lanes[lane].stopping { lanes[lane].target = lanes[lane].level }
     os_unfair_lock_unlock(lock)
   }
 
@@ -329,10 +344,12 @@ final class LoopPlayer {
       lanes[lane].pos = startPos
       lanes[lane].posFrames = 0
       lanes[lane].playing = true
+      lanes[lane].stopping = false
       lanes[lane].target = lanes[lane].level
       lanes[lane].fadeSec = lanes[lane].startFade
     } else {
       lanes[lane].stopPending = false
+      lanes[lane].stopping = true
       lanes[lane].target = 0
       lanes[lane].fadeSec = max(0.005, lanes[lane].stopFade)
     }
@@ -365,6 +382,8 @@ final class LoopPlayer {
   /// wanted by the time its turn comes is skipped, so stepping quickly through semitones only makes the last one.
   private func considerStretch(_ lane: Int) {
     os_unfair_lock_lock(lock)
+    let replaced = lanes[lane].stretched
+    defer { withExtendedLifetime(replaced) {} }
     guard let raw = lanes[lane].raw, lanes[lane].wantSeconds > 0.05 else {
       os_unfair_lock_unlock(lock)
       return
@@ -394,6 +413,7 @@ final class LoopPlayer {
       guard wanted else { return }
       let made = LoopPlayer.stretch(raw, outFrames: want)
       os_unfair_lock_lock(self.lock)
+      let replaced = self.lanes[lane].stretched
       if self.lanes[lane].raw === raw && self.lanes[lane].wantFrames == want {
         if let m = made {
           self.lanes[lane].stretched = m
@@ -404,6 +424,7 @@ final class LoopPlayer {
       }
       if self.lanes[lane].pendingFrames == want { self.lanes[lane].pendingFrames = 0 }
       os_unfair_lock_unlock(self.lock)
+      withExtendedLifetime(replaced) {}
       self.onLoaded?(lane)
     }
   }
@@ -415,7 +436,15 @@ final class LoopPlayer {
   /// stop scheduled for a time inside this block happens on its exact frame. Returns false when nothing is
   /// playing (or the lock was busy), so the caller can skip adding it.
   func renderBlock(frames: Int, bufStart: Double = .infinity, secPerFrame: Double = 1.0 / 44100) -> Bool {
-    guard frames > 0, frames <= blockCapacity, os_unfair_lock_trylock(lock) else { return false }
+    guard frames > 0, frames <= blockCapacity else { return false }
+    // The control side only holds the lock for a moment, so try a few times rather than drop a whole block.
+    var locked = os_unfair_lock_trylock(lock)
+    var tries = 0
+    while !locked && tries < 200 {
+      tries += 1
+      locked = os_unfair_lock_trylock(lock)
+    }
+    guard locked else { return false }
     defer { os_unfair_lock_unlock(lock) }
     var rendered = false
     for lane in 0..<LoopPlayer.slots {

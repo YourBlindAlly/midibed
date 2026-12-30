@@ -41,11 +41,126 @@ class MidiBedPagerView: ExpoView {
     if window != nil { becomeFirstResponder() }
   }
 
-  /// After a setting changed the controls on screen (some appear, some go), tell VoiceOver the layout changed
-  /// and keep it on the control the player is using, so it re-reads the screen without jumping to the top.
-  static func refreshAccessibility() {
-    guard let el = UIAccessibility.focusedElement(using: .notificationVoiceOver) else { return }
-    UIAccessibility.post(notification: .layoutChanged, argument: el)
+  // The control VoiceOver was on just before a change: the object, where it was, what it was called, and the names of
+  // everything else on screen, so afterwards we can tell whether it has gone and whether anything else changed.
+  private static weak var rememberedElement: NSObject?
+  private static var rememberedFrame: CGRect?
+  private static var rememberedLabel: String?
+  private static var rememberedScreen = 0
+  private static var waitingForCover = false
+
+  /// Note where VoiceOver is, before a change that may remove the control it is on. (An alert or a sheet on top is
+  /// skipped: what matters is the control underneath.)
+  static func rememberFocus() {
+    guard UIAccessibility.isVoiceOverRunning, let pager = current, !pager.isCovered,
+      let el = UIAccessibility.focusedElement(using: .notificationVoiceOver) as? NSObject, pager.holds(el)
+    else { return }
+    rememberedElement = el
+    rememberedFrame = el.accessibilityFrame
+    rememberedLabel = el.accessibilityLabel
+    rememberedScreen = pager.screenSignature(except: el)
+  }
+
+  /// After a change: keep VoiceOver on the control it was on, or, if that control has gone, put it on the nearest one
+  /// left, so it never ends up on nothing. While an alert, a file picker or a share sheet is on top this waits until it
+  /// has closed. `quiet`: do nothing if the control is still there (for changes the player did not make).
+  static func refreshAccessibility(quiet: Bool = false) {
+    guard UIAccessibility.isVoiceOverRunning, let pager = current, pager.window != nil else { return }
+    if pager.isCovered {
+      waitUntilUncovered(triesLeft: 1500)
+      return
+    }
+    let focused = UIAccessibility.focusedElement(using: .notificationVoiceOver) as? NSObject
+    if let el = focused, pager.holds(el), !wasReused(el) {
+      // Still there. Say nothing more if nothing else on the screen changed, so the new value is not cut short.
+      if quiet || (el === rememberedElement && pager.screenSignature(except: el) == rememberedScreen) { return }
+      UIAccessibility.post(notification: .layoutChanged, argument: el)
+      return
+    }
+    guard let frame = rememberedFrame else { return }
+    if let el = rememberedElement, pager.holds(el), !wasReused(el) {
+      UIAccessibility.post(notification: .layoutChanged, argument: el)
+      return
+    }
+    let near = pager.reachableViews().min { distance($0.accessibilityFrame, frame) < distance($1.accessibilityFrame, frame) }
+    if let v = near { UIAccessibility.post(notification: .layoutChanged, argument: v) }
+  }
+
+  private static func waitUntilUncovered(triesLeft: Int) {
+    if waitingForCover { return }
+    waitingForCover = true
+    pollCover(triesLeft)
+  }
+
+  private static func pollCover(_ left: Int) {
+    DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+      MainActor.assumeIsolated {
+        guard let pager = current, pager.window != nil, left > 0 else {
+          waitingForCover = false
+          return
+        }
+        if pager.isCovered {
+          pollCover(left - 1)
+          return
+        }
+        // Closed: let iOS finish handing the focus back first.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
+          MainActor.assumeIsolated {
+            waitingForCover = false
+            refreshAccessibility(quiet: true)
+          }
+        }
+      }
+    }
+  }
+
+  /// React Native reuses the views of removed controls for new ones: the same object with another name in another
+  /// place is not the control VoiceOver was on.
+  private static func wasReused(_ el: NSObject) -> Bool {
+    guard el === rememberedElement, let old = rememberedFrame else { return false }
+    return el.accessibilityLabel != rememberedLabel && abs(el.accessibilityFrame.midY - old.midY) > 60
+  }
+
+  private static func distance(_ a: CGRect, _ b: CGRect) -> CGFloat {
+    abs(a.minY - b.minY) + abs(a.minX - b.minX) * 0.01
+  }
+
+  /// Is an alert, a file picker or a share sheet on top of the app's own screen?
+  private var isCovered: Bool {
+    guard let win = window else { return false }
+    if !win.isKeyWindow, let scene = win.windowScene, scene.windows.contains(where: { $0.isKeyWindow }) { return true }
+    return win.rootViewController?.presentedViewController != nil
+  }
+
+  /// Is this element part of this screen now?
+  private func holds(_ el: NSObject) -> Bool {
+    if let v = el as? UIView { return v.window != nil && v.isDescendant(of: self) }
+    if let e = el as? UIAccessibilityElement, let v = e.accessibilityContainer as? UIView {
+      return v.window != nil && v.isDescendant(of: self)
+    }
+    return false
+  }
+
+  /// Every control VoiceOver can land on inside this screen.
+  private func reachableViews() -> [UIView] {
+    var found: [UIView] = []
+    func walk(_ v: UIView) {
+      if v.isHidden || v.alpha < 0.01 || v.accessibilityElementsHidden { return }
+      if v.isAccessibilityElement {
+        found.append(v)
+        return
+      }
+      for s in v.subviews { walk(s) }
+    }
+    for s in subviews { walk(s) }
+    return found
+  }
+
+  /// The names of the controls on screen, in order, as one number.
+  private func screenSignature(except el: NSObject) -> Int {
+    var h = Hasher()
+    for v in reachableViews() where v !== el { h.combine(v.accessibilityLabel) }
+    return h.finalize()
   }
 
   func reclaimFirstResponder() {

@@ -14,13 +14,25 @@ export const colors = {
 };
 
 let refreshTimer: ReturnType<typeof setTimeout> | null = null;
-/** After a change made with a VoiceOver gesture: once the screen has redrawn, make VoiceOver look at it again. */
-export function refreshSoon() {
+let refreshQuiet = true;
+/**
+ * After a change made with a VoiceOver gesture: once the screen has redrawn, make VoiceOver look at it again. Call it
+ * BEFORE the change, because it first notes which control VoiceOver is on; if that control goes away, VoiceOver is put
+ * on the nearest one left. `quiet` is for changes nobody asked for (a scene moving on by itself): then it only acts
+ * if the control has gone.
+ */
+export function refreshSoon(quiet = false) {
+  try {
+    engine.rememberFocus();
+  } catch {
+    // no native engine here
+  }
+  refreshQuiet = refreshTimer ? refreshQuiet && quiet : quiet;
   if (refreshTimer) clearTimeout(refreshTimer);
   refreshTimer = setTimeout(() => {
     refreshTimer = null;
     try {
-      engine.refreshAccessibility();
+      engine.refreshAccessibility(refreshQuiet);
     } catch {
       // no native engine here
     }
@@ -215,6 +227,7 @@ export function Section({
   inner?: boolean;
 }) {
   const { ui, toggle } = useContext(SectionUiContext);
+  const { hints } = useContext(HelpContext);
   const key = id ?? title;
   const closed = !fixed && isCollapsed(ui, key);
   const head = fixed ? (
@@ -227,10 +240,10 @@ export function Section({
       accessibilityRole="header"
       // The state is IN the label so it is always spoken (the expanded state alone was not read on the device).
       accessibilityLabel={`${title}, ${closed ? 'collapsed' : 'expanded'}`}
-      accessibilityHint={closed ? 'Double tap to open' : 'Double tap to close'}
+      accessibilityHint={!hints ? undefined : closed ? 'Double tap to open' : 'Double tap to close'}
       onPress={() => {
-        toggle(key);
         refreshSoon();
+        toggle(key);
       }}
       style={styles.sectionHead}
     >

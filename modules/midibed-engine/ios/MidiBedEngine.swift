@@ -514,6 +514,14 @@ final class MidiBedEngine {
   }
   private var delayedMIDI: [DelayedMIDI] = []
   private var midiSeq = 0
+  /// The lead in use (see `emit`). While playing it never gets shorter, so nothing made later can overtake what was made
+  /// before it (a note's end going out ahead of its start), and it only grows if iOS moves to clearly bigger buffers.
+  private var leadNow: Double = 0.08
+  private func currentLead() -> Double {
+    let wanted = synth.scheduleLead
+    if wanted > leadNow * 1.25 { leadNow = wanted }
+    return leadNow
+  }
   private var lastClockSync: Double = 0
   /// While a tick is being made, that tick's own time: anything sent straight from it (a bass note started on a bar
   /// line, say) lands on the tick, exactly like the notes queued with a time.
@@ -807,9 +815,17 @@ final class MidiBedEngine {
     synth.enabled = decoded.synthOut
     syncWanderers()
     rebuildChannelPorts(decoded)
+    if synth.bassChannel != decoded.drone.channel { synth.releaseBassVoice() }
     synth.bassChannel = decoded.drone.channel
     synth.keysChannel = decoded.keys?.channel ?? -1
     synth.setPartChannels(bass: decoded.drone.channel, pad: decoded.pad.channel, dancer: decoded.dancer.channel)
+    // Which parts have a filter movement of their own (bass, pad, MidiDancer), so one part's does not move another's.
+    func moves(_ cc: Int) -> [Bool] {
+      [decoded.drone.channel, decoded.pad.channel, decoded.dancer.channel].map { ch in
+        decoded.wanderers.contains { $0.enabled && $0.cc == cc && $0.channel == ch }
+      }
+    }
+    synth.setFilterSources(cutoff: moves(74), resonance: moves(71))
     applyLanes(decoded)
     updateIdleClock()
     if running {
@@ -982,7 +998,10 @@ final class MidiBedEngine {
     }
     queue.async {
       if let ch = self.config?.drone.channel { self.synth.bassChannel = ch }
+      let changed = self.synth.bassOn != c.enabled
       self.synth.configureBass(on: c.enabled, exclusive: c.exclusive, values: c.values.map { Float($0) })
+      // The held bass note moves over to its new sound straight away.
+      if changed { self.resoundHeld(drone: true, pad: false) }
     }
   }
 
@@ -1149,6 +1168,8 @@ final class MidiBedEngine {
       let startNow = ProcessInfo.processInfo.systemUptime
       self.synth.syncClock()
       self.lastClockSync = startNow
+      self.leadNow = self.synth.scheduleLead
+      _ = self.synth.takeWasAway()
       self.nextTickTime = startNow + 0.05
       // The clock was already running while stopped: start on its next pulse, so the pulses carry on
       // at the same steady spacing and the follower stays locked (no gap, no hiccup).
@@ -1359,7 +1380,13 @@ final class MidiBedEngine {
         self.idleNextPulse = self.nextTickTime + Double((4 - self.tickIndex % 4) % 4) * tickDur
       }
       self.pending.removeAll()
+      // The held-back MIDI is dropped, except the note-offs: those notes are already counted as ended, so nothing
+      // else would end them in the other app.
+      let releases = self.delayedMIDI.filter { ($0.status & 0xF0) == 0x80 || (($0.status & 0xF0) == 0x90 && $0.d2 == 0) }
       self.delayedMIDI.removeAll()
+      for m in releases.sorted(by: { $0.time < $1.time || ($0.time == $1.time && $0.seq < $1.seq) }) {
+        self.sendMIDI(m.status, m.d1, m.d2, to: m.ports)
+      }
       self.synth.flush()
       self.pendingNoise.removeAll()
       self.pendingIsAuto = false
@@ -1491,6 +1518,18 @@ final class MidiBedEngine {
     }
   }
 
+  /// Start the held bass and pad notes again in the built-in sound only (other apps are still holding theirs).
+  private func resoundHeld(drone: Bool, pad: Bool) {
+    guard running, let cfg = config, cfg.synthOut else { return }
+    func again(_ notes: [HeldNote], _ velocity: Int) {
+      for h in notes where channelSynth[h.channel] {
+        synth.post(status: 0x90 | UInt8(h.channel), d1: UInt8(h.note), d2: UInt8(max(1, min(127, velocity))))
+      }
+    }
+    if drone { again(heldDrone, Int(cfg.drone.velocity)) }
+    if pad { again(heldPad, Int(cfg.pad.velocity)) }
+  }
+
   /// A drum fill at the next opportunity: the last beats of this bar, or of the next one.
   func playFill() {
     queue.async { self.fillRequested = true }
@@ -1554,6 +1593,8 @@ final class MidiBedEngine {
     if now - lastClockSync > 0.25 {
       synth.syncClock()
       lastClockSync = now
+      // The audio was away and is back: the pad and bass notes that should be sounding start again in the built-in sound.
+      if synth.takeWasAway() { resoundHeld(drone: true, pad: true) }
     }
     drainPending(now: now)
     drainDelayedMIDI(now: now)
@@ -2397,7 +2438,7 @@ final class MidiBedEngine {
       if p.time <= now {
         // With tight timing the lane starts or stops on the exact sample the bar line falls on, the same lead after
         // its time as the notes (so a loop and the drums land together).
-        let at = (config?.tightTiming ?? true) ? p.time + synth.scheduleLead : 0
+        let at = (config?.tightTiming ?? true) ? p.time + currentLead() : 0
         if p.start { synth.loops.start(lane: p.lane, seconds: p.seconds, repeats: p.repeats, at: at, fadeIn: p.fadeIn, swapTo: p.swapPath) } else { synth.loops.stop(lane: p.lane, fade: p.fade, at: at) }
       } else {
         later.append(p)
@@ -2724,7 +2765,7 @@ final class MidiBedEngine {
   private func drainNoise(now: Double) {
     guard !pendingNoise.isEmpty else { return }
     var later: [PendingNoise] = []
-    let noiseLead = (config?.tightTiming ?? true) ? synth.scheduleLead : 0
+    let noiseLead = (config?.tightTiming ?? true) ? currentLead() : 0
     for n in pendingNoise {
       if n.time + noiseLead <= now {
         synth.postNoise(shape: n.shape, color: n.color, pre: n.pre, post: n.post, offset: n.offset, level: n.level, samplePtr: n.samplePtr, sampleCount: n.sampleCount)
@@ -3644,7 +3685,7 @@ final class MidiBedEngine {
     let now = ProcessInfo.processInfo.systemUptime
     // The lead only applies while something drains the held MIDI: the transport running, or the idle clock.
     let tight = (config?.tightTiming ?? true) && (running || idleTimer != nil)
-    let lead = tight ? synth.scheduleLead : 0
+    let lead = tight ? currentLead() : 0
     let playAt = (when ?? eventTime ?? now) + lead
     let holdMIDI = lead > 0 && playAt > now + 0.001
     func deliver(_ targets: [Int]) {

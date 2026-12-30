@@ -1,1 +1,6 @@
-New in this build: each part has its own sound favorites, including Keys, MidiDancer and both MidiWeave lines. One Sound number control steps through a synth's sounds, going on into the next bank by itself. Sound check plays two sounds so you can tell MidiBed whether the synth really changed. Each MidiWeave line now has its own level, and its own channel when it plays another app. Recent builds also added MidiWeave itself, its FM voice, and the FM sizzle layer for the pad and keys.
+Fixes from a full check of the app.
+Your settings and journeys are protected if they ever fail to load.
+Loops stop when they should, and Stop no longer leaves notes hanging in other apps.
+Steadier timing when the screen locks, and the bed comes back properly after a phone call.
+VoiceOver starts on Play when you open or return to MidiBed, and has a place to land after a tab swipe or when a button disappears.
+Turning the bass voice off no longer cuts the pad.

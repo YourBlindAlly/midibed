@@ -172,8 +172,12 @@ public class MidiBedEngineModule: Module {
       return "version \(version), build \(build)"
     }
 
-    Function("refreshAccessibility") { () in
-      DispatchQueue.main.async { MidiBedPagerView.refreshAccessibility() }
+    Function("rememberFocus") { () in
+      DispatchQueue.main.async { MidiBedPagerView.rememberFocus() }
+    }
+
+    Function("refreshAccessibility") { (quiet: Bool) in
+      DispatchQueue.main.async { MidiBedPagerView.refreshAccessibility(quiet: quiet) }
     }
 
     // Give keyboard focus back to the key-catching view after a text field has had it.

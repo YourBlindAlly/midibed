@@ -140,7 +140,7 @@ final class MidiBedTestSynth {
     var group = -1
   }
 
-  private let engine = AVAudioEngine()
+  private var engine = AVAudioEngine()
   private var sourceNode: AVAudioSourceNode?
   private var sampleRate: Float = 44100
 
@@ -243,8 +243,21 @@ final class MidiBedTestSynth {
   private var noiseWrite = 0
   private let noiseVoiceCount = 4
   private var noiseVoices: UnsafeMutablePointer<NoiseVoice>
-  private var cutoffCC: Float = 70   // CC 74, pad channels
-  private var resonanceCC: Float = 70 // CC 71, pad channels
+  /// CC 74 and CC 71 as last received by each pitched part (0 bass, 1 pad, 2 MidiDancer) and by any of them (3).
+  private let partCut = UnsafeMutablePointer<Float>.allocate(capacity: 4)
+  private let partRes = UnsafeMutablePointer<Float>.allocate(capacity: 4)
+  /// Which of those each part's filter listens to (written by the engine, see setFilterSources): its own when it has a
+  /// filter movement of its own, otherwise another part's.
+  private let cutSource = UnsafeMutablePointer<Int>.allocate(capacity: 3)
+  private let resSource = UnsafeMutablePointer<Int>.allocate(capacity: 3)
+  /// The last value of every controller on every channel (-1 = never sent), so the sound can be put right after the
+  /// audio has been away (a phone call). Under `lock`.
+  private let lastCC = UnsafeMutablePointer<Int16>.allocate(capacity: 16 * 128)
+  // The audio thread: when it last ran, and whether it has to catch up after being away.
+  private var lastRender: Double = 0
+  private var catchUp = false
+  /// Set (under `lock`) once it has caught up; the engine then starts the held notes again.
+  private var wasAway = false
   private var drumCutoffCC: Float = 127 // CC 74 on channel 10: wide open by default
   private var drumResonanceCC: Float = 0 // CC 71 on channel 10
   private var drumIc1: Float = 0 // drum-bus filter state
@@ -470,6 +483,17 @@ final class MidiBedTestSynth {
     }
   }
 
+  /// Control side: which part's filter movement each pitched part follows. `own` says which parts (bass, pad,
+  /// MidiDancer) have a movement of their own; one without follows the pad's, the bass's or MidiDancer's, in that
+  /// order, and with none at all the last value received by any part.
+  func setFilterSources(cutoff: [Bool], resonance: [Bool]) {
+    func source(_ part: Int, _ own: [Bool]) -> Int { own[part] ? part : ([1, 0, 2].first { own[$0] } ?? 3) }
+    for p in 0..<3 {
+      cutSource[p] = source(p, cutoff)
+      resSource[p] = source(p, resonance)
+    }
+  }
+
   /// Control side: which MIDI channel each pitched part plays on, so each can have its own effects.
   func setPartChannels(bass b: Int, pad p: Int, dancer d: Int) {
     var map = [Int](repeating: 1, count: 16)
@@ -483,7 +507,21 @@ final class MidiBedTestSynth {
     for i in 0..<min(values.count, BassParam.count) { bass.params[i] = values[i] }
     bassExclusive = exclusive
     bassOn = on
-    if wasOn && !on { post(status: 0xB0 | UInt8(max(0, min(15, bassChannel))), d1: 123, d2: 0) }
+    // Only the bass is released, never the other parts (0xF0 is private to this synth, see handle).
+    if wasOn && !on { releaseBassVoice() }
+    if !wasOn && on && bassChannel >= 0 { post(status: 0xF0, d1: 2, d2: UInt8(min(15, bassChannel))) }
+  }
+
+  /// Control side: let go of whatever the bass voice is holding (it is switched off, or its channel changed).
+  func releaseBassVoice() { post(status: 0xF0, d1: 1, d2: 0) }
+
+  /// Control side: true once after the audio was away and has come back (the notes that were held need starting again).
+  func takeWasAway() -> Bool {
+    os_unfair_lock_lock(lock)
+    defer { os_unfair_lock_unlock(lock) }
+    let was = wasAway
+    wasAway = false
+    return was
   }
 
   init() {
@@ -513,6 +551,11 @@ final class MidiBedTestSynth {
     expCurrent = UnsafeMutablePointer<Float>.allocate(capacity: 16)
     expCurrent.initialize(repeating: 1, count: 16)
     partOfChannel.initialize(repeating: 1, count: 16)
+    partCut.initialize(repeating: 70, count: 4)
+    partRes.initialize(repeating: 70, count: 4)
+    cutSource.initialize(repeating: 3, count: 3)
+    resSource.initialize(repeating: 3, count: 3)
+    lastCC.initialize(repeating: -1, count: 16 * 128)
     noiseRing = UnsafeMutablePointer<NoiseCommand>.allocate(capacity: noiseCapacity)
     noiseRing.initialize(repeating: NoiseCommand(), count: noiseCapacity)
     noiseVoices = UnsafeMutablePointer<NoiseVoice>.allocate(capacity: noiseVoiceCount)
@@ -558,6 +601,11 @@ final class MidiBedTestSynth {
     flangeBuf.deallocate()
     expTarget.deallocate()
     expCurrent.deallocate()
+    partCut.deallocate()
+    partRes.deallocate()
+    cutSource.deallocate()
+    resSource.deallocate()
+    lastCC.deallocate()
     noiseRing.deallocate()
     noiseVoices.deallocate()
     fMode.deallocate()
@@ -580,14 +628,21 @@ final class MidiBedTestSynth {
     let session = AVAudioSession.sharedInstance()
     // mixWithOthers: don't cut off AUM / other audio apps playing at the same time.
     try? session.setCategory(.playback, mode: .default, options: [.mixWithOthers])
+    // Ask for a steady buffer, so iOS is less likely to move to much bigger ones when the screen locks.
+    try? session.setPreferredIOBufferDuration(1024.0 / 48000.0)
     try? session.setActive(true)
 
     let format = engine.outputNode.inputFormat(forBus: 0)
-    sampleRate = Float(format.sampleRate > 0 ? format.sampleRate : 44100)
+    // The rate is chosen once: after a rebuild the mixer converts if the hardware has another one, and the sound
+    // packs already loaded at this rate stay in tune.
+    if !rateChosen {
+      rateChosen = true
+      sampleRate = Float(format.sampleRate > 0 ? format.sampleRate : 44100)
+      bass.setSampleRate(sampleRate)
+      fx.setSampleRate(sampleRate)
+      loops.setSampleRate(sampleRate)
+    }
     let renderFormat = AVAudioFormat(standardFormatWithSampleRate: Double(sampleRate), channels: 2)
-    bass.setSampleRate(sampleRate)
-    fx.setSampleRate(sampleRate)
-    loops.setSampleRate(sampleRate)
 
     let node = AVAudioSourceNode(format: renderFormat ?? format) { [unowned self] _, timestamp, frameCount, audioBufferList -> OSStatus in
       self.render(frameCount: Int(frameCount), timestamp: timestamp, bufferList: audioBufferList)
@@ -602,6 +657,7 @@ final class MidiBedTestSynth {
   }
 
   private var observing = false
+  private var rateChosen = false
 
   /// iOS stops the engine whenever the output route changes (Bluetooth
   /// connecting or disconnecting, headphones, etc.). Without a restart the synth
@@ -611,7 +667,7 @@ final class MidiBedTestSynth {
     guard !observing else { return }
     observing = true
     let nc = NotificationCenter.default
-    nc.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine, queue: .main) { [weak self] _ in
+    nc.addObserver(forName: .AVAudioEngineConfigurationChange, object: nil, queue: .main) { [weak self] _ in
       self?.scheduleRestart()
     }
     nc.addObserver(forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main) { [weak self] _ in
@@ -648,11 +704,10 @@ final class MidiBedTestSynth {
   }
 
   private func rebuild() {
+    // After a media services reset the old audio engine cannot be used again: make a new one.
     engine.stop()
-    if let node = sourceNode {
-      engine.detach(node)
-    }
     sourceNode = nil
+    engine = AVAudioEngine()
     startEngine()
   }
 
@@ -666,6 +721,7 @@ final class MidiBedTestSynth {
   /// possible); the audio thread applies it on that exact sample.
   func post(status: UInt8, d1: UInt8, d2: UInt8, at: Double = 0, gain: Float = 1) {
     os_unfair_lock_lock(lock)
+    if status & 0xF0 == 0xB0 { lastCC[Int(status & 0x0F) * 128 + Int(d1 & 0x7F)] = Int16(d2) }
     let next = (writeIndex + 1) % capacity
     if next != readIndex {
       ring[writeIndex] = Event(status: status, d1: d1, d2: d2, time: at, epoch: epoch, gain: gain)
@@ -710,6 +766,22 @@ final class MidiBedTestSynth {
 
   private func drainEvents() {
     guard os_unfair_lock_trylock(lock) else { return }
+    if catchUp {
+      // The audio has been away (a phone call, a route change): everything that piled up is out of date. Let go of all
+      // notes, take the controls as they are now, and tell the engine to start the held notes again.
+      catchUp = false
+      readIndex = writeIndex
+      noiseRead = noiseWrite
+      allNotesOff()
+      bass.allNotesOff()
+      for c in 0..<16 {
+        for n in [7, 11, 71, 74] {
+          let v = lastCC[c * 128 + n]
+          if v >= 0 { handle(Event(status: 0xB0 | UInt8(c), d1: UInt8(n), d2: UInt8(v))) }
+        }
+      }
+      wasAway = true
+    }
     if epochSeen != epoch {
       // A flush happened: forget what was waiting.
       epochSeen = epoch
@@ -767,20 +839,43 @@ final class MidiBedTestSynth {
         noteOn(channel: channel, note: Int(e.d1), velocity: Float(e.d2) / 127, gain: e.gain)
       }
     case 0x80, 0x90:
-      if isBass { bass.noteOff(note: Int(e.d1)) } else { noteOff(channel: channel, note: Int(e.d1)) }
+      if isBass { bass.noteOff(note: Int(e.d1)) }
+      // Always: the note may have started on an ordinary voice, before the bass voice was switched on.
+      noteOff(channel: channel, note: Int(e.d1))
     case 0xB0:
       if e.d1 == 74 {
-        if channel == 9 { drumCutoffCC = Float(e.d2) } else { cutoffCC = Float(e.d2) }
+        if channel == 9 {
+          drumCutoffCC = Float(e.d2)
+        } else {
+          let part = max(0, min(2, partOfChannel[Int(channel)]))
+          partCut[part] = Float(e.d2)
+          // A part on a filter preset is not moving the others.
+          if fMode[part] == 0 { partCut[3] = Float(e.d2) }
+        }
         if isBass { bass.cutoffCC = Float(e.d2) }
       }
       if e.d1 == 71 {
-        if channel == 9 { drumResonanceCC = Float(e.d2) } else { resonanceCC = Float(e.d2) }
+        if channel == 9 {
+          drumResonanceCC = Float(e.d2)
+        } else {
+          let part = max(0, min(2, partOfChannel[Int(channel)]))
+          partRes[part] = Float(e.d2)
+          if fMode[part] == 0 { partRes[3] = Float(e.d2) }
+        }
         if isBass { bass.resonanceCC = Float(e.d2) }
       }
       if e.d1 == 7 || e.d1 == 11 { expTarget[Int(channel)] = Float(e.d2) / 127 }
       if e.d1 == 123 || e.d1 == 120 {
         allNotesOff()
         bass.allNotesOff()
+      }
+    case 0xF0:
+      // Private messages from this class: 1 = let go of the bass voice, 2 = let go of the ordinary voices on channel d2.
+      if e.d1 == 1 { bass.allNotesOff() }
+      if e.d1 == 2 {
+        for i in 0..<padCount where pads[i].channel == e.d2 { pads[i].gate = false }
+        for i in 0..<keysCount where keysVoices[i].channel == e.d2 { keysVoices[i].gate = false }
+        for i in 0..<fmCount where fmVoices[i].channel == e.d2 { fmVoices[i].gate = false }
       }
     default:
       break
@@ -875,9 +970,13 @@ final class MidiBedTestSynth {
           if k == 4 || k == 5 || (k >= 21 && k <= 24) { drums[i].choking = true }
         }
       }
-      // Reuse a free voice, else steal the first one.
-      var slot = 0
+      // Reuse a free voice, else steal the one that has been sounding longest (it has died away the most).
+      var slot = -1
       for i in 0..<drumCount where !drums[i].active { slot = i; break }
+      if slot < 0 {
+        slot = 0
+        for i in 1..<drumCount where drums[i].t > drums[slot].t { slot = i }
+      }
       drums[slot] = v
       return
     }
@@ -919,7 +1018,17 @@ final class MidiBedTestSynth {
         slot = oldest
       }
     }
-    pads[slot] = PadVoice(active: true, gate: true, note: note, phaseA: 0, phaseB: 0.37, env: 0, velocity: velocity, ic1: 0, ic2: 0, age: padAgeCounter, channel: channel)
+    var fresh = PadVoice(active: true, gate: true, note: note, phaseA: 0, phaseB: 0.37, env: 0, velocity: velocity, ic1: 0, ic2: 0, age: padAgeCounter, channel: channel)
+    if pads[slot].active && pads[slot].channel == channel {
+      // A stolen voice carries on from where its wave and level are, so taking it over does not click.
+      let old = pads[slot]
+      fresh.phaseA = old.phaseA
+      fresh.phaseB = old.phaseB
+      fresh.ic1 = old.ic1
+      fresh.ic2 = old.ic2
+      fresh.env = min(1, old.env * old.velocity / max(0.01, velocity))
+    }
+    pads[slot] = fresh
   }
 
   /// Start a note of the FM layer on a part, if that part's layer is switched on (level above 0).
@@ -946,11 +1055,9 @@ final class MidiBedTestSynth {
     for i in 0..<fmCount where fmVoices[i].active && fmVoices[i].gate && fmVoices[i].note == note && fmVoices[i].channel == channel {
       fmVoices[i].gate = false
     }
-    if Int(channel) == keysChannel {
-      for i in 0..<keysCount where keysVoices[i].active && keysVoices[i].gate && keysVoices[i].note == note && keysVoices[i].channel == channel {
-        keysVoices[i].gate = false
-      }
-      return
+    // (Whatever channel the keys use NOW: a note may have started before their channel was changed.)
+    for i in 0..<keysCount where keysVoices[i].active && keysVoices[i].gate && keysVoices[i].note == note && keysVoices[i].channel == channel {
+      keysVoices[i].gate = false
     }
     // The CHANNEL must match too: the same pitch can be playing on two channels at once (a pad's fifth and a
     // MidiDancer or bass note), and a note-off for one must not release the other.
@@ -1036,8 +1143,12 @@ final class MidiBedTestSynth {
   ]
 
   private func startNoise(_ c: NoiseCommand) {
-    var slot = 0
+    var slot = -1
     for i in 0..<noiseVoiceCount where !noiseVoices[i].active { slot = i; break }
+    if slot < 0 {
+      slot = 0
+      for i in 1..<noiseVoiceCount where noiseVoices[i].t > noiseVoices[slot].t { slot = i }
+    }
     noiseVoices[slot] = NoiseVoice(
       active: true, shape: c.shape, color: c.color, t: c.offset, pre: c.pre, post: c.post, level: c.level, sp: c.sp, sn: c.sn)
   }
@@ -1203,6 +1314,14 @@ final class MidiBedTestSynth {
     lastBufStart = bufStart
     let secPerFrame = 1.0 / Double(sr)
     scheduleLead = min(0.4, max(0.06, 3.5 * Double(frameCount) * secPerFrame))
+    // Been away? (Compared on the host clock, which runs on while the audio is stopped.) Drop what was waiting.
+    let nowHost = machSeconds(mach_absolute_time())
+    if lastRender > 0 && nowHost - lastRender > 0.6 {
+      catchUp = true
+      schedHead = 0
+      schedCount = 0
+    }
+    lastRender = nowHost
     drainEvents()
 
     let abl = UnsafeMutableAudioBufferListPointer(bufferList)
@@ -1212,14 +1331,18 @@ final class MidiBedTestSynth {
     // in CC 74, resonance from CC 71 (checked offline: ~22 dB swing in the audible band across the CC range).
     // A filter PRESET (setFilterTargets) can give a part a low-pass, high-pass or band-pass at a chosen
     // frequency instead, gliding there; the same filter makes all three.
-    let ccFc = min(60 * powf(60, cutoffCC / 127), 0.45 * sr)
-    let ccRes = min(0.92, max(0, resonanceCC / 127 * 0.95))
     // Drum bus: a much wider range (150 Hz ... ~18 kHz) so the hats and snare are not dulled when open.
     let drumCcFc = min(150 * powf(120, drumCutoffCC / 127), 0.45 * sr)
     let drumCcRes = min(0.92, max(0, drumResonanceCC / 127 * 0.95))
     let bufDur = Float(frameCount) / sr
     for part in 0..<4 {
-      prepareFilter(part, ccFc: part == 3 ? drumCcFc : ccFc, ccRes: part == 3 ? drumCcRes : ccRes, bufDur: bufDur, sr: sr)
+      if part == 3 {
+        prepareFilter(3, ccFc: drumCcFc, ccRes: drumCcRes, bufDur: bufDur, sr: sr)
+      } else {
+        let ccFc = min(60 * powf(60, partCut[cutSource[part]] / 127), 0.45 * sr)
+        let ccRes = min(0.92, max(0, partRes[resSource[part]] / 127 * 0.95))
+        prepareFilter(part, ccFc: ccFc, ccRes: ccRes, bufDur: bufDur, sr: sr)
+      }
     }
     let attack = 1 - expf(-dt / max(0.02, min(5, padParams[7])))
     let release = 1 - expf(-dt / max(0.05, min(8, padParams[8])))

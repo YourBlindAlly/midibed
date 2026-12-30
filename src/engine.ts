@@ -32,7 +32,8 @@ type Native = {
   probeLoop(path: string): Promise<{ seconds: number; sampleRate: number; channels: number; peak: number; rms: number; onsets?: number[] } | null>;
   requestEnd(json: string): void;
   reclaimKeyFocus(): void;
-  refreshAccessibility?(): void;
+  refreshAccessibility?(quiet: boolean): void;
+  rememberFocus?(): void;
   buildInfo(): string;
   applyConfig(json: string, queued: boolean): void;
   setScenes(json: string): void;
@@ -260,8 +261,11 @@ export const engine = {
   requestEnd: (json: string) => native?.requestEnd(json),
   /** Take keyboard focus back after a text field (otherwise shortcut keys stop arriving). */
   reclaimKeys: () => native?.reclaimKeyFocus(),
-  /** Tell VoiceOver the controls changed, keeping its focus where it is (older builds without it ignore this). */
-  refreshAccessibility: () => native?.refreshAccessibility?.(),
+  /** Note which control VoiceOver is on, before a change that may remove it. */
+  rememberFocus: () => native?.rememberFocus?.(),
+  /** Tell VoiceOver the controls changed, keeping its focus where it is, or on the nearest control if that one has
+      gone. quiet = only act if it has gone. */
+  refreshAccessibility: (quiet = false) => native?.refreshAccessibility?.(quiet),
   /** The running build, e.g. "version 1.0.0, build 12" (empty where there is no native engine). */
   buildInfo: (): string => {
     try {
