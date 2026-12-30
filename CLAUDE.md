@@ -1,5 +1,7 @@
 # MidiBed (placeholder name) - looping MIDI drone / pad / percussion generator for iOS
 
+Shared standards: before any interface or build work, read the guides in the App Standards folder (inside the claude code folder): App Style Guide.md, VoiceOver App Design Guide.md and Bucket Build Pipeline Guide.md. Those are the master copies. Where this file disagrees with them, ask Rusty before choosing.
+
 "MidiBed" is a PLACEHOLDER name, chosen so Rusty isn't pressed to pick a real one yet. Everything
 (display name, bundle id, module/class prefix) uses `midibed`/`MidiBed` so a later rename is one
 pass. Sideload-only, so bundle id changes are cheap right now (unlike LyriCue's).
