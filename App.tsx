@@ -80,7 +80,7 @@ import { LAYER_NAMES, Layer, SHORTCUT_HELP, ShortcutAction, actionForKey } from 
 import { createPedal } from './src/pedal';
 import { GrooveMemory, THIN_NAMES, allGrooves, applyGroove, captureGroove, isUserGroove, rememberGroove, restoreGroove } from './src/grooves';
 import { GROOVE_FILE_NAME, grooveFileText, loadGrooveFile, removeGroove, saveGroove, syncUserLibrary } from './src/grooveFile';
-import { BACKUP_FILE_NAME, backupText, keepFoundLoops, parseBackup } from './src/backup';
+import { BACKUP_FILE_NAME, backupText, keepFoundLoops, parseBackup, shareUrl } from './src/backup';
 import { MIDI_ACTIONS, assignTrigger, clearTrigger, describeMidi, describeTrigger, idForMidi, isToggleAction, parseDoubleMap, parseHoldMap, parseMidiMap, setDouble, setHold, triggerKey } from './src/midicontrol';
 import { levelText, mixerMessages, synthLevelMessages } from './src/mixer';
 import { COLOR_NAMES, MAX_CHORDS, MODE_NAMES, PRESETS, STYLE_NAMES, chordLabel, presetsForMode } from './src/chords';
@@ -181,6 +181,20 @@ try {
   setPackDir(new fsApi.Directory(fsApi.Paths.document, 'packs').uri);
 } catch {
   fsApi = null;
+}
+
+// Open the share sheet for a file, and say so if the file is not there instead of sharing nothing.
+function shareFile(uriOrPath: string) {
+  const url = shareUrl(uriOrPath);
+  try {
+    if (fsApi && !new fsApi.File(url).exists) {
+      announceLater('That file is not there any more. Save it again, then share it', 100);
+      return;
+    }
+  } catch {
+    // could not check: let the share sheet try
+  }
+  Share.share({ url }).catch(() => announceLater('The file could not be shared', 100));
 }
 
 const fadeText = (v: number) => (v === 0 ? 'none' : `${(v / 10).toFixed(1)} seconds`);
@@ -4916,7 +4930,7 @@ export default function App() {
                 label="Share the backup file"
                 hint="Opens the share sheet: AirDrop, Files, Dropbox, mail"
                 onPress={() => {
-                  Share.share({ url: encodeURI(backupPath) }).catch(() => {});
+                  shareFile(backupPath);
                 }}
               />
             )}
@@ -4940,7 +4954,7 @@ export default function App() {
                 label="Share the grooves file"
                 hint="Opens the share sheet: AirDrop, Files, Dropbox, mail"
                 onPress={() => {
-                  Share.share({ url: encodeURI(grooveFilePath) }).catch(() => {});
+                  shareFile(grooveFilePath);
                 }}
               />
             )}
@@ -4966,7 +4980,7 @@ export default function App() {
                 label="Share the last recording"
                 hint="Opens the share sheet: AirDrop, Files, Dropbox, mail"
                 onPress={() => {
-                  Share.share({ url: encodeURI(`file://${recPath}`) }).catch(() => {});
+                  shareFile(recPath);
                 }}
               />
             )}

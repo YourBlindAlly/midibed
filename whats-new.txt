@@ -3,3 +3,4 @@ Turn the iPad on its side and Play, the scenes, Freeze and Hold this chord sit i
 For people who look: octagon buttons, new colors and fonts, and a mandala that shows the drum patterns turning.
 Also in this build, fixes from a full check of the app: settings and journeys are protected if they fail to load, loops stop when they should, Stop no longer leaves notes hanging in other apps, and the bed comes back after a phone call.
 VoiceOver now starts on Play when you open or return to MidiBed, and lands on a heading after a tab swipe.
+Sharing the backup file or the grooves file now really attaches the file.

@@ -8,6 +8,15 @@ import { parseLibrary } from './looplib';
 
 export const BACKUP_FILE_NAME = 'MidiBed settings backup.json';
 
+/**
+ * The address to hand to the share sheet. A file's own address (file://...) already has its spaces written as %20 and
+ * must be left alone: encoding it again pointed at a file that does not exist, so emails went out with nothing
+ * attached (found by Rusty 2026-12-30). A plain path is turned into an address.
+ */
+export function shareUrl(uriOrPath: string): string {
+  return uriOrPath.startsWith('file://') ? uriOrPath : `file://${encodeURI(uriOrPath)}`;
+}
+
 /** The text to save. */
 export function backupText(state: BedState, savedAt = new Date()): string {
   return JSON.stringify({ app: 'MidiBed', backup: 1, savedAt: savedAt.toISOString(), state }, null, 1);
