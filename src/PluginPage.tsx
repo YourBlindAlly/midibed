@@ -147,7 +147,7 @@ export function PluginPage({ part, slot, news, choices, onLook, onChoose, onLeve
   const statusText = !slot
     ? 'None. The built-in sound plays.'
     : status === 'ready'
-      ? `${slot.name}, ready.${news?.filters ? ` Filter movement turns its ${news.filters}.` : ''}`
+      ? `${slot.name}, ready.${news?.filters ? ` ${news.filters}` : ''}`
       : status === 'trouble'
         ? (news?.message ?? `${slot.name} is not working. The built-in sound plays.`)
         : `${slot.name}, loading. The built-in sound plays until it is ready.`;

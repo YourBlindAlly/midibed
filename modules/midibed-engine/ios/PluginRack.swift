@@ -13,7 +13,7 @@ import os
 //               sound is made, the audio thread hands over the ones that fall inside it, at their place in the slice.
 //   PluginRack  finds, loads, joins and drives the plugins. Main thread only.
 //
-// A part's sound: its instrument, its strip (fades), its effects in order, its way out (level), the bus. Fades come before
+// A part's sound: its instrument, its strip (fades), MidiBed's filter, its effects in order, its way out (level), the bus. Fades come before
 // the effects so that echoes ring on when a part goes quiet; the level comes after them.
 
 /// The parts, in the order the JS side numbers them (src/plugins.ts PLUGIN_PARTS).
@@ -194,7 +194,7 @@ final class PluginRack {
     /// Where flicks have put its controls since they were last read, and which have no useful words of their own.
     var held: [UInt64: Double] = [:]
     var plain: [UInt64: Bool] = [:]
-    /// Its own cutoff (74) and resonance (71), if it has them, for the filter movement; where they stood before that
+    /// Its cutoff (74) and resonance (71), if the filter movement is to turn them; where they stood before that
     /// moved them; and a time before which it leaves them alone, because the plugin is changing its sound.
     var filters: [Int: AUParameter] = [:]
     var base: [Int: AUValue] = [:]
@@ -218,6 +218,9 @@ final class PluginRack {
   private var strips: [Int: AVAudioMixerNode] = [:]
   private var outs: [Int: AVAudioMixerNode] = [:]
   private var chains: [Int: [AVAudioUnit]] = [:]
+  /// MidiBed's own filter on each part, and the plugin whose filter is turned instead, if there is one.
+  private var eqs: [Int: AVAudioUnitEQ] = [:]
+  private var turned: [Int: Loaded] = [:]
   /// Every plugin goes through here, so mono and one-side output (his VoiceOver monitor) hold for them too.
   private var bus: AVAudioMixerNode?
   private var outputMode = 0
@@ -226,8 +229,8 @@ final class PluginRack {
 
   /// A part's plugin can play now, or no longer can (the built-in sound then plays the part).
   var onReady: ((Int, Bool) -> Void)?
-  /// Which of cutoff (74) and resonance (71) a part's plugin has as controls of its own.
-  var onFilters: ((Int, Set<Int>) -> Void)?
+  /// What a part's filter movement turns has changed, so it has to be put in its place again.
+  var onFilters: ((Int) -> Void)?
   /// How things will stand once what is being got ready takes over: which parts a plugin will play, and which of those
   /// get a different plugin. The engine then changes over on the bar line itself, not when this thread gets to it.
   var onSoon: ((Set<Int>, Set<Int>) -> Void)?
@@ -444,6 +447,7 @@ final class PluginRack {
     strips = [:]
     outs = [:]
     chains = [:]
+    eqs = [:]
     if let output = new.outputNode.audioUnit {
       AudioUnitAddRenderNotify(output, feedBeforeRender, Unmanaged.passUnretained(feed).toOpaque())
     } else {
@@ -492,7 +496,6 @@ final class PluginRack {
     link(part, joining: (unit, format))
     l.joined = true
     feed.setBlock(part, block)
-    findFilters(part)
     onReady?(part, true)
   }
 
@@ -519,26 +522,31 @@ final class PluginRack {
     let first = !current.contains { $0.key < PluginPart.count && $0.key != part && $0.value.joined }
     let strip = strips[part] ?? AVAudioMixerNode()
     let out = outs[part] ?? AVAudioMixerNode()
+    let eq = eqs[part] ?? Self.newFilter()
     let bus = self.bus ?? AVAudioMixerNode()
     // Undo the old run, leaving out what has gone already, and make the new one.
-    for node in [strip, out] + (first ? [bus] : []) where node.engine === engine { engine.disconnectNodeOutput(node) }
+    for node in [strip, eq, out] + (first ? [bus] : []) as [AVAudioNode] where node.engine === engine { engine.disconnectNodeOutput(node) }
     for unit in old where unit.engine === engine {
       engine.disconnectNodeOutput(unit)
       if !chain.contains(where: { $0 === unit }) { engine.detach(unit) }
     }
-    for node in [strip, out, bus] + chain as [AVAudioNode] where node.engine !== engine { engine.attach(node) }
+    for node in [strip, eq, out, bus] + chain as [AVAudioNode] where node.engine !== engine { engine.attach(node) }
     strips[part] = strip
     outs[part] = out
+    eqs[part] = eq
     self.bus = bus
     chains[part] = chain
     if let joining {
       engine.attach(joining.unit)
       engine.connect(joining.unit, to: strip, format: joining.format)
     }
-    let run = [strip] + chain + [out, bus] as [AVAudioNode]
+    let run = [strip, eq] + chain + [out, bus] as [AVAudioNode]
     for (from, to) in zip(run, run.dropFirst()) { engine.connect(from, to: to, format: f.stereo) }
     if first { connectBus() }
     setVolume(part)
+    findFilters(part)
+    onFilters?(part)
+    if joining == nil { tell(part) }
   }
 
   /// Asks first, because joining an effect to a sound it cannot take closes the whole app.
@@ -592,29 +600,91 @@ final class PluginRack {
 
   // MARK: its own filter
 
+  /// Decides what the filter movement turns on a part: the plugin's own cutoff and resonance, or a filter effect's, or
+  /// else the plain low pass that MidiBed keeps in every part's sound (bypassed until it is moved).
   private func findFilters(_ part: Int) {
     guard let l = current[part] else { return }
-    let all = parameters(part).filter { $0.unit != .boolean && $0.unit != .indexed && $0.valueStrings == nil }
-    let names = all.map(\.displayName)
-    l.filters = [:]
-    l.base = [:]
-    for cc in [74, 71] { if let i = FilterNames.pick(names, cutoff: cc == 74) { l.filters[cc] = all[i] } }
-    onFilters?(part, Set(l.filters.keys))
+    let effects = live.filter { $0.host == part }.compactMap { current[$0.part] }
+    for one in [l] + effects {
+      for (cc, base) in one.base { one.filters[cc]?.value = base }
+      one.base = [:]
+      one.filters = [:]
+    }
+    eqs[part]?.bypass = true
+    turned[part] = nil
+    func look(_ one: Loaded) -> [Int: AUParameter] {
+      let all = parameters(one.w.part).filter { $0.unit != .boolean && $0.unit != .indexed && $0.valueStrings == nil }
+      let names = all.map(\.displayName)
+      var out: [Int: AUParameter] = [:]
+      for cc in [74, 71] { if let i = FilterNames.pick(names, cutoff: cc == 74) { out[cc] = all[i] } }
+      return out
+    }
+    let own = look(l)
+    if own[74] != nil {
+      l.filters = own
+      turned[part] = l
+      return
+    }
+    // Delays and reverbs have cutoffs too, so an effect counts as a filter only with both, and not if it is a high pass.
+    for e in effects where chains[part]?.contains(where: { $0 === e.unit }) == true && !FilterNames.isHighPass(e.w.name) {
+      let its = look(e)
+      if its[74] != nil, its[71] != nil {
+        e.filters = its
+        turned[part] = e
+        return
+      }
+    }
   }
 
-  /// Puts the plugin's cutoff or resonance at `value` (0...127, as the control change would be).
+  private func filterText(_ part: Int) -> String {
+    guard let l = current[part], l.joined || l.unit != nil, part < PluginPart.count else { return "" }
+    guard let t = turned[part] else { return "Filter movement uses MidiBed's own filter on it." }
+    let names = [74, 71].compactMap { t.filters[$0]?.displayName }.joined(separator: " and ")
+    return t === l ? "Filter movement turns its \(names)." : "Filter movement turns the \(names) of the effect \(t.w.name)."
+  }
+
+  /// Puts a part's cutoff (74) or resonance (71) at `value`, 0...127, as the control change would.
   func moveFilter(_ part: Int, _ cc: Int, _ value: Double) {
-    guard let l = current[part], let p = l.filters[cc], ProcessInfo.processInfo.systemUptime >= l.quietUntil else { return }
+    guard current[part]?.joined == true else { return }
+    let at = max(0, min(1, value / 127))
+    // Frequencies move evenly by ear, and stop short of where nothing would be left to hear.
+    let hertz = (part == PluginPart.drums ? 150 : 60) * pow(18000 / (part == PluginPart.drums ? 150 : 60), at)
+    guard let l = turned[part] else {
+      guard let eq = eqs[part] else { return }
+      if cc == 74 {
+        eq.bands[0].frequency = Float(hertz)
+        eq.bypass = false
+      } else {
+        eq.bands[0].bandwidth = Float(3 * pow(0.4 / 3, at))
+      }
+      return
+    }
+    guard let p = l.filters[cc], ProcessInfo.processInfo.systemUptime >= l.quietUntil else { return }
     if l.base[cc] == nil { l.base[cc] = p.value }
-    let at = max(0, min(1, value / 127)), lo = Double(p.minValue), hi = Double(p.maxValue)
-    // Frequencies move evenly by ear.
-    p.value = AUValue(p.unit == .hertz && lo > 0 ? lo * pow(hi / lo, at) : p.unit == .hertz && hi > 1000 ? 20 * pow(hi / 20, at) : lo + (hi - lo) * at)
+    let lo = Double(p.minValue), hi = Double(p.maxValue)
+    p.value = AUValue(p.unit == .hertz && hi > 1000 ? max(lo, min(hi, hertz)) : lo + (hi - lo) * at)
   }
 
   /// The movement has stopped: back to where the player had it.
   func releaseFilter(_ part: Int, _ cc: Int) {
-    guard let l = current[part], let p = l.filters[cc], let base = l.base.removeValue(forKey: cc) else { return }
+    guard let l = turned[part] else {
+      if cc == 74 { eqs[part]?.bypass = true } else { eqs[part]?.bands[0].bandwidth = Self.plainBandwidth }
+      return
+    }
+    guard let p = l.filters[cc], let base = l.base.removeValue(forKey: cc) else { return }
     p.value = base
+  }
+
+  /// With no resonance asked for.
+  private static let plainBandwidth: Float = 2
+  private static func newFilter() -> AVAudioUnitEQ {
+    let eq = AVAudioUnitEQ(numberOfBands: 1)
+    eq.bands[0].filterType = .resonantLowPass
+    eq.bands[0].frequency = 18000
+    eq.bands[0].bandwidth = plainBandwidth
+    eq.bands[0].bypass = false
+    eq.bypass = true
+    return eq
   }
 
   /// The plugin is getting a different sound, so what its filter was before no longer counts.
@@ -661,7 +731,7 @@ final class PluginRack {
     if let text { current[part]?.message = text }
     let message = current[part]?.trouble == true ? current[part]?.message : nil
     onNews?(["part": part, "state": stateText(part), "name": current[part]?.w.name ?? "", "message": message,
-      "filters": current[part].map { l in [74, 71].compactMap { l.filters[$0]?.displayName }.joined(separator: " and ") } ?? ""])
+      "filters": filterText(part)])
   }
 
   private func unit(_ part: Int) -> AUAudioUnit? { current[part]?.unit?.auAudioUnit }
@@ -767,6 +837,7 @@ final class PluginRack {
 
 /// Finds a plugin's main cutoff or resonance by name. Only its first is used, and nothing that merely shapes one.
 enum FilterNames {
+  static func isHighPass(_ name: String) -> Bool { name.range(of: "high|hpf|low ?cut", options: [.regularExpression, .caseInsensitive]) != nil }
   static func pick(_ names: [String], cutoff: Bool) -> Int? {
     let tries = cutoff
       ? ["cut ?-?off", "^(vcf|filter|lpf|low ?pass)( ?1)? ?(freq|frequency)$", "^(filter|vcf|lpf|low ?pass)$"]

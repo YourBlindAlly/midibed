@@ -457,9 +457,9 @@ final class MidiBedEngine {
   /// A journey switch is waiting for its bar line, and its plugins are being got ready.
   private var pluginsWaiting = false
   private var breathLeft: Int?
-  /// Which plugins have a cutoff (74) or resonance (71) of their own, and which of those the filter movement is moving
-  /// (part << 8 | controller) and where it last put them.
-  private var plugFilters = [Set<Int>](repeating: [], count: PluginPart.count)
+  /// Which plugins' filters the filter movement is moving (part << 8 | controller) and where it last put them, and
+  /// which ones a filter preset has moved.
+  private var presetFilters = Set<Int>()
   private var movedFilters: [Int: Double] = [:]
   private var inWanderers = false
   private var waitingDrumNotes: [Int: Int] = [:]
@@ -756,9 +756,8 @@ final class MidiBedEngine {
     connectInputs()
     synth.startEngine()
     rack.onReady = { [weak self] part, ready in self?.queue.async { self?.pluginReady(part, ready) } }
-    rack.onFilters = { [weak self] part, found in
+    rack.onFilters = { [weak self] part in
       self?.queue.async {
-        self?.plugFilters[part] = found
         self?.movedFilters = self?.movedFilters.filter { $0.key >> 8 != part } ?? [:]
       }
     }
@@ -1077,6 +1076,14 @@ final class MidiBedEngine {
       self.synth.setFilterTargets(
         glide: Float(c.glide),
         parts: c.parts.map { (mode: $0.mode, hz: Float($0.hz), res: Float($0.res)) })
+      // Plugins the last preset moved go back, unless this one moves them too (the low passes, mode 1, do) or the
+      // filter movement has them now.
+      let places = [PluginPart.bass, PluginPart.pad, PluginPart.dancer, PluginPart.drums]
+      for key in self.presetFilters {
+        if let i = places.firstIndex(of: key >> 8), i < c.parts.count, c.parts[i].mode == 1 { continue }
+        self.presetFilters.remove(key)
+        if self.movedFilters[key] == nil { DispatchQueue.main.async { self.rack.releaseFilter(key >> 8, key & 0xFF) } }
+      }
     }
   }
 
@@ -1760,9 +1767,13 @@ final class MidiBedEngine {
     for p in pluginParts(on: ch, cfg) {
       if Int(d1) == cfg.fade.cc {
         if p == PluginPart.bass || p == PluginPart.pad { setPluginFade(p, Int(d2)) }
-      } else if plugFilters[p].contains(Int(d1)) {
-        // The filter movement turns the plugin's own control itself, more finely (moveOwnFilters).
-        if !inWanderers { DispatchQueue.main.async { self.rack.moveFilter(p, Int(d1), Double(d2)) } }
+      } else if d1 == 74 || d1 == 71 {
+        // Turned as a control of the plugin, of an effect or of MidiBed's own filter (PluginRack.findFilters), not sent
+        // as MIDI, which many plugins ignore. The filter movement does this itself, more finely (updateWanderers).
+        if !inWanderers {
+          presetFilters.insert(p << 8 | Int(d1))
+          DispatchQueue.main.async { self.rack.moveFilter(p, Int(d1), Double(d2)) }
+        }
       } else {
         plugFeed.post(part: p, status: 0xB0, d1: d1, d2: d2, at: time)
       }
@@ -3893,7 +3904,7 @@ final class MidiBedEngine {
       let hi = Double(max(w.min, w.max))
       let exact = lo + (hi - lo) * max(0, min(1, value))
       if w.cc == 74 || w.cc == 71 {
-        for p in pluginParts(on: w.channel, cfg) where plugFilters[p].contains(w.cc) {
+        for p in pluginParts(on: w.channel, cfg) {
           let key = p << 8 | w.cc
           driven.insert(key)
           if abs(exact - (movedFilters[key] ?? -1)) >= 0.15 {

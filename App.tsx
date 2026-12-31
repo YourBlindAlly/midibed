@@ -1226,6 +1226,9 @@ export default function App() {
   // be moved on its cutoff and resonance (CC 74 and 71), so only the low-pass presets reach it, in a few small steps
   // over the glide time. (This is a control gesture, not musical timing: the engine does not depend on it.)
   const filterJson = filterTargetsJson(state);
+  // A plugin that has just been loaded, or whose filter is now a different one, needs the preset sent again.
+  const [pluginNews, setPluginNews] = useState<Record<number, PluginNews>>({});
+  const pluginFilters = JSON.stringify(Object.values(pluginNews).map((n) => n.filters ?? ''));
   useEffect(() => {
     if (!ready) return;
     const timers: ReturnType<typeof setTimeout>[] = [];
@@ -1256,7 +1259,7 @@ export default function App() {
       clearTimeout(t0);
       timers.forEach(clearTimeout);
     };
-  }, [filterJson, state.filterPreset, state.filterFocus, state.filterGlide, state.bpm, ready]);
+  }, [filterJson, state.filterPreset, state.filterFocus, state.filterGlide, state.bpm, ready, pluginFilters]);
 
   // The built-in sound's output mode: stereo, or mono to both sides, or to one side only.
   useEffect(() => {
@@ -1268,8 +1271,7 @@ export default function App() {
   // journey switch waits for its bar line, it only gets the new ones ready.
   const pluginSet = parsePlugins(state.plugins);
   const [pluginChoices, setPluginChoices] = useState<PluginChoice[] | null>([]);
-  const [pluginNews, setPluginNews] = useState<Record<number, PluginNews>>({});
-  const pluginChosenAt = useRef(0);
+  const pluginChosen = useRef({ at: 0, name: '' });
   const [effectChoices, setEffectChoices] = useState<PluginChoice[] | null>([]);
   const lookForPlugins = () => {
     setPluginChoices(null);
@@ -1291,8 +1293,8 @@ export default function App() {
       // a moment later, so that the sound it has just been given does not undo it
       if (mode !== null) setTimeout(() => modeToSend(latest.current, e.part) !== null && engine.sendPluginControl(e.part, LUMBEAT_MODE_CC, mode), 500);
       if (e.state === 'trouble' && e.message) announceLater(e.message, 100);
-      else if (e.state === 'ready' && Date.now() - pluginChosenAt.current < 30000) {
-        pluginChosenAt.current = 0;
+      else if (e.state === 'ready' && e.name === pluginChosen.current.name && Date.now() - pluginChosen.current.at < 30000) {
+        pluginChosen.current.at = 0;
         announceLater(`${e.name} is ready`, 100);
       }
     });
@@ -1358,7 +1360,7 @@ export default function App() {
       choices={pluginChoices}
       onLook={lookForPlugins}
       onChoose={(choice) => {
-        pluginChosenAt.current = choice ? Date.now() : 0;
+        pluginChosen.current = { at: choice ? Date.now() : 0, name: choice?.name ?? '' };
         if (soundTimers.current[PLUGIN_PARTS.indexOf(p)]) clearTimeout(soundTimers.current[PLUGIN_PARTS.indexOf(p)]);
         setState((s) => choosePlugin(s, p, choice));
         announceLater(choice ? `Loading ${choice.name}` : 'Built-in sound', 100);
@@ -1378,7 +1380,7 @@ export default function App() {
           news={pluginNews}
           choices={effectChoices}
           onAdd={(choice) => {
-            pluginChosenAt.current = Date.now();
+            pluginChosen.current = { at: Date.now(), name: choice.name };
             setState((s) => addEffect(s, p, choice));
             announceLater(`Loading ${choice.name}`, 100);
           }}

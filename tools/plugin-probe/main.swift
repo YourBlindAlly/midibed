@@ -28,7 +28,7 @@ final class Tone: AUAudioUnit {
     let p = AUParameterTree.createParameter(withIdentifier: id, name: name, address: at, min: lo, max: hi, unit: unit, unitName: nil, flags: [.flag_IsReadable, .flag_IsWritable], valueStrings: nil, dependentParameters: nil)
     p.value = v; return p
   }
-  let tree = AUParameterTree.createTree(withChildren: [Tone.knob("env", "Cutoff Env Amount", 1, 0, 1, .generic, 0.1), Tone.knob("cut", "Filter Cutoff", 2, 20, 20000, .hertz, 1000), Tone.knob("res", "Resonance", 3, 0, 1, .generic, 0.25)])
+  lazy var tree = componentDescription.componentSubType == 0x62617265 ? AUParameterTree.createTree(withChildren: [Tone.knob("vol", "Volume", 9, 0, 1, .generic, 1)]) : AUParameterTree.createTree(withChildren: [Tone.knob("env", "Cutoff Env Amount", 1, 0, 1, .generic, 0.1), Tone.knob("cut", "Filter Cutoff", 2, 20, 20000, .hertz, 1000), Tone.knob("res", "Resonance", 3, 0, 1, .generic, 0.25)])
   override var parameterTree: AUParameterTree? { get { tree } set {} }
   override var internalRenderBlock: AUInternalRenderBlock {
     var on = false, ph: Float = 0
@@ -191,14 +191,26 @@ rack.hush(); wait(0.3); (peak, left, right) = (0, 0, 0); wait(1); check("all not
 set([]); set([fx(1016, 1)]); set([want(1, kind), fx(1016, 1)]); loud("the effect was there first", 1, less)
 set([want(1, kind)]); feed.channel[2] = 0
 func at(_ id: String) -> Double { Double((rack.info(1, from: 0, count: 9)["controls"] as? [[String: Any]] ?? []).first { $0["name"] as? String == id }.flatMap { ($0["value"] as? String)?.split(separator: " ").first.flatMap { Double($0) } } ?? -1) }
-var found = Set<Int>(); rack.onFilters = { _, f in found = f }
-set([]); set([want(1, kind)]); check("its own cutoff and resonance are found", found == [74, 71], "\(found)")
+var said = ""; rack.onNews = { if $0["part"] as? Int == 1 { said = $0["filters"] as? String ?? "" } }
+set([]); set([want(1, kind)]); check("its own cutoff and resonance are found", said.contains("its Filter Cutoff and Resonance"), said)
 let before = at("Filter Cutoff"); wait(0.5); rack.moveFilter(1, 74, 63.5); let mid = at("Filter Cutoff")
-check("halfway is halfway by ear", before > 0 && abs(mid / 632.5 - 1) < 0.05, "\(before) then \(mid)")
+check("halfway is halfway by ear", before > 0 && abs(mid / 1039 - 1) < 0.05, "\(before) then \(mid)")
 _ = rack.takeSound(1); check("saving does not disturb it", at("Filter Cutoff") == mid, "\(at("Filter Cutoff"))")
 rack.releaseFilter(1, 74); check("and it goes back", at("Filter Cutoff") == before, "\(at("Filter Cutoff"))")
 for (names, c, r) in [(["Filter Env Amount", "VCF Freq", "VCF Q"], 1, 2), (["Delay Cutoff", "LFO Rate"], -1, -1), (["HPF Cutoff", "Cut-off", "Reso"], 1, 2), (["Volume", "Filter", "Resonance"], 1, 2)] {
   check("names \(names)", (FilterNames.pick(names, cutoff: true) ?? -1) == c && (FilterNames.pick(names, cutoff: false) ?? -1) == r, "")
+}
+let bare: UInt32 = 0x62617265, lp = kAudioUnitSubType_LowPassFilter
+AUAudioUnit.registerSubclass(Tone.self, as: AudioComponentDescription(componentType: kAudioUnitType_MusicDevice, componentSubType: bare, componentManufacturer: maker, componentFlags: 0, componentFlagsMask: 0), name: "Probe: Bare", version: 1)
+set([want(1, bare)]); check("one without a filter gets MidiBed's", said.contains("MidiBed's own"), said); loud("untouched it is open", 1, full)
+rack.moveFilter(1, 74, 0); rack.moveFilter(1, 71, 30); loud("closed", 1, 0.0...0.12)
+rack.moveFilter(1, 74, 127); loud("opened", 1, full); rack.moveFilter(1, 74, 0); rack.releaseFilter(1, 74); loud("let go", 1, full)
+set([want(1, bare), fx(1016, 1, lp, apple)]); check("a filter effect is used instead", said.contains("of the effect"), said)
+rack.moveFilter(1, 74, 0); loud("and it closes", 1, 0.0...0.12)
+set([want(1, bare), fx(1016, 1, lp, apple, on: false)]); check("switched off, MidiBed's again", said.contains("MidiBed's own"), said); loud("and open", 1, full)
+for k in [kAudioUnitSubType_HighPassFilter, kAudioUnitSubType_Delay] {
+  let name = k == kAudioUnitSubType_Delay ? "Delay" : "High pass filter"
+  var e = fx(1017, 1, k, apple); e.name = name; set([want(1, bare), e]); check("\(name) is not taken for one", said.contains("MidiBed's own"), said)
 }
 let runs = PlayerBreath.runs([[0, 2, 60, 80], [2, 4, 62, 80], [8, 1, 64, 80]])
 check("breaths split at rests", runs.count == 2 && runs[0] == (0, 6) && runs[1] == (8, 9), "\(runs)")
