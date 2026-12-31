@@ -1,7 +1,7 @@
 import React from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 
-import { colors } from './controls';
+import { Arch, colors, fonts } from './theme';
 
 export const TABS = [
   { id: 'live', label: 'Live' },
@@ -41,12 +41,13 @@ export function TabBar({ selected, onSelect }: { selected: TabId; onSelect: (id:
           <Pressable
             key={t.id}
             hitSlop={{ top: 6, bottom: 6, left: 2, right: 2 }}
-            style={[styles.tab, on && styles.tabOn]}
+            style={styles.tab}
             accessibilityRole="tab"
             accessibilityLabel={t.label}
             accessibilityState={{ selected: on }}
             onPress={() => onSelect(t.id)}
           >
+            <Arch fill={on ? colors.on : colors.control} edge={on ? colors.on : colors.line} />
             <Text style={[styles.text, on && styles.textOn]}>{t.label}</Text>
           </Pressable>
         );
@@ -58,14 +59,14 @@ export function TabBar({ selected, onSelect }: { selected: TabId; onSelect: (id:
 const styles = StyleSheet.create({
   bar: {
     flexDirection: 'row',
-    borderTopWidth: StyleSheet.hairlineWidth,
-    borderTopColor: colors.line,
-    backgroundColor: colors.card,
     paddingHorizontal: 4,
-    paddingVertical: 6,
+    paddingTop: 6,
+    // On a wide screen the arches keep their shape instead of stretching flat.
+    width: '100%',
+    maxWidth: 760,
+    alignSelf: 'center',
   },
-  tab: { flex: 1, minHeight: 52, alignItems: 'center', justifyContent: 'center', borderRadius: 10, marginHorizontal: 2 },
-  tabOn: { backgroundColor: colors.accent },
-  text: { color: colors.dim, fontSize: 14, fontWeight: '600' },
-  textOn: { color: '#000' },
+  tab: { flex: 1, minHeight: 62, alignItems: 'center', justifyContent: 'flex-end', paddingTop: 26, paddingBottom: 10, paddingHorizontal: 4, marginHorizontal: 2 },
+  text: { fontFamily: fonts.bold, color: colors.text, fontSize: 14, textAlign: 'center' },
+  textOn: { color: colors.onText },
 });

@@ -8,7 +8,7 @@ import { WEAVE_PITCH_NAMES, WEAVE_SOUND_NAMES, WeaveLine, WeaveState, describeLi
 import { FM_CHARACTER_NAMES, FM_VOICE_PRESETS, applyFMVoicePreset, fmVoiceJson, setFMVoice } from './src/fmvoice';
 import { STARTER_JOURNEYS, addStarterJourney } from './src/starters';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { AccessibilityInfo, Alert, AppState, Pressable, ScrollView, Share, StyleSheet, Text, TextInput, View } from 'react-native';
+import { AccessibilityInfo, Alert, AppState, Pressable, ScrollView, Share, StyleSheet, Text, TextInput, View, useWindowDimensions } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { StatusBar } from 'expo-status-bar';
 import { activateKeepAwakeAsync, deactivateKeepAwake } from 'expo-keep-awake';
@@ -133,6 +133,10 @@ import {
 } from './src/profiles';
 import { loadState, saveState } from './src/storage';
 import { BeatCounter } from './src/BeatCounter';
+import { Mandala } from './src/Mandala';
+import { Diamond, GreekKey, Octagon, fonts } from './src/theme';
+import { drumRings } from './src/rings';
+import { layoutFor } from './src/layout';
 import { focusSoon, makeReturnWatcher } from './src/focus';
 import { PHASE_NAMES } from './src/wander';
 import {
@@ -183,6 +187,8 @@ const fadeText = (v: number) => (v === 0 ? 'none' : `${(v / 10).toFixed(1)} seco
 
 export default function App() {
   const [state, setState] = useState<BedState>(defaultState);
+  const windowSize = useWindowDimensions();
+  const { wide, side, mandala } = layoutFor(windowSize.width, windowSize.height);
   // Where VoiceOver is sent: Play when the app opens or comes back, the tab's heading after a three-finger swipe.
   const playRef = useRef<View>(null);
   const tabHeadingRef = useRef<View>(null);
@@ -2272,6 +2278,8 @@ export default function App() {
               </View>
   );
 
+  const mandalaView = <Mandala patterns={drumRings(state)} playing={playing} bpm={state.bpm} size={mandala} />;
+
   return (
     <HelpContext.Provider value={{ notes: state.showNotes, hints: state.readHints }}>
     <SafeAreaProvider>
@@ -2279,10 +2287,15 @@ export default function App() {
         <StatusBar style="light" />
         <Pager style={styles.fill} onPage={handlePage} onMagicTap={onMagicTap} onKey={onShortcutKey}>
           <View style={styles.fill}>
-            <View style={styles.strip}>
-          <Text style={styles.title} accessibilityRole="header">
-            MidiBed
-          </Text>
+            <View style={[styles.fill, wide && styles.columns]}>
+            {/* Always there: across the top, or down the left side of an iPad turned on its side. */}
+            <ScrollView style={wide ? [styles.side, { width: side }] : styles.top} contentContainerStyle={styles.strip} alwaysBounceVertical={false}>
+          <View style={styles.titleRow}>
+            <Text style={styles.title} accessibilityRole="header">
+              MidiBed
+            </Text>
+            <BeatCounter playing={playing} style={styles.position} />
+          </View>
           {!hasNativeEngine && (
             <Text style={styles.warn}>Native MIDI engine not available in this build; the controls work but nothing plays.</Text>
           )}
@@ -2290,7 +2303,7 @@ export default function App() {
           <Pressable
             ref={playRef}
             hitSlop={{ top: 12, bottom: 12, left: 12, right: 12 }}
-            style={[styles.play, playing && { backgroundColor: '#7d2f2f' }]}
+            style={styles.play}
             accessibilityRole="button"
             accessibilityLabel={playing ? (endingBars !== null ? 'Stop now' : 'Stop') : 'Play'}
             onPress={() => {
@@ -2298,14 +2311,14 @@ export default function App() {
               if (said !== 'Stopped' && said !== 'Playing') announceLater(said, 300);
             }}
           >
+            <Octagon fill={playing ? colors.stop : colors.play} edge={playing ? colors.stopLine : colors.accent} cut={18} width={2} />
             <Text style={styles.playText}>{playing ? (endingBars !== null ? 'Stop now' : 'Stop') : 'Play'}</Text>
           </Pressable>
 
           {/* The journey that is loaded, read as one stop. The bar and beat counter is still drawn for people who look
               (it changes every beat, so VoiceOver skips it). */}
           <View accessible accessibilityLabel="Journey" accessibilityValue={{ text: state.journeyName }} style={styles.positionBox}>
-            <Text style={styles.note}>{state.journeyName}</Text>
-            <BeatCounter playing={playing} style={styles.position} />
+            <Text style={styles.journey}>{state.journeyName}</Text>
           </View>
           {playing && endingBars !== null && endingBars > 0 && (
             <View accessible accessibilityLabel="Ending" accessibilityValue={{ text: barsLeftText(endingBars) }}>
@@ -2317,18 +2330,22 @@ export default function App() {
               {Array.from({ length: SCENE_COUNT }, (_, i) => {
                 const active = i === state.activeScene;
                 return (
+                  <React.Fragment key={i}>
+                  {i > 0 && <Diamond size={8} filled={false} color={colors.line} />}
                   <Pressable
-                    key={i}
-                    hitSlop={{ top: 8, bottom: 8, left: 4, right: 4 }}
-                    style={[styles.sceneBtn, active && styles.sceneBtnOn]}
+                    hitSlop={{ top: 8, bottom: 8, left: 6, right: 6 }}
+                    style={styles.sceneBtn}
                     accessibilityRole="button"
                     accessibilityLabel={sceneLabel(state, i)}
                     accessibilityState={{ selected: active }}
                     accessibilityHint={!state.readHints ? undefined : active ? 'Current scene' : 'Switches at the next bar while playing'}
                     onPress={() => goToScene(i)}
                   >
+                    <Octagon fill={active ? colors.on : colors.control} edge={active ? colors.on : colors.line} cut={16} />
                     <Text style={[styles.sceneText, active && styles.sceneTextOn]}>{i + 1}</Text>
+                    <Diamond size={6} filled={active} color={active ? colors.onText : colors.line} />
                   </Pressable>
+                  </React.Fragment>
                 );
               })}
             </View>
@@ -2358,12 +2375,16 @@ export default function App() {
             >
               <Text style={styles.note}>{advanceSentence}</Text>
             </View>
-            </View>
+            {wide ? mandalaView : null}
+            </ScrollView>
+            {wide ? null : <GreekKey />}
             <SectionUiContext.Provider value={sectionUiValue}>
-            <ScrollView key={tab} style={styles.fill} contentContainerStyle={styles.scroll}>
+            <ScrollView key={tab} style={styles.fill} contentContainerStyle={styles.scroll} keyboardShouldPersistTaps="handled">
           <View ref={tabHeadingRef} accessible accessibilityRole="header" accessibilityLabel={tabAnnouncement(tab)}>
             <Text style={styles.tabHeading}>{TABS[tabIndex(tab)].label}</Text>
+            <GreekKey length={144} color={colors.accent} />
           </View>
+          {!wide && tab === 'live' ? mandalaView : null}
           <ActionButton label="Collapse all sections" hint="Closes every group on this screen, so you can open just the ones you want" onPress={() => patch({ sectionUi: JSON.stringify(collapseAll) })} />
           <ActionButton label="Expand all sections" onPress={() => patch({ sectionUi: JSON.stringify(expandAll) })} />
           {tab === 'live' && (
@@ -5192,6 +5213,7 @@ export default function App() {
           )}
             </ScrollView>
             </SectionUiContext.Provider>
+            </View>
             <TabBar selected={tab} onSelect={(id) => selectTab(id)} />
           </View>
         </Pager>
@@ -5204,47 +5226,49 @@ export default function App() {
 const styles = StyleSheet.create({
   safe: { flex: 1, backgroundColor: colors.bg },
   fill: { flex: 1 },
-  strip: { paddingHorizontal: 16, paddingTop: 8 },
-  scroll: { padding: 16, paddingBottom: 60 },
+  columns: { flexDirection: 'row' },
+  side: { flexGrow: 0, flexShrink: 0, borderRightWidth: 1, borderRightColor: colors.line },
+  top: { flexGrow: 0 },
+  strip: { paddingHorizontal: 16, paddingTop: 8, paddingBottom: 6, width: '100%', maxWidth: 760, alignSelf: 'center' },
+  // Lines stay a comfortable length on an iPad.
+  scroll: { padding: 16, paddingBottom: 60, width: '100%', maxWidth: 760, alignSelf: 'center' },
+  titleRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 6 },
   nameBox: { marginBottom: 8 },
   nameInput: {
+    fontFamily: fonts.body,
     color: colors.text,
-    backgroundColor: colors.card,
-    borderColor: colors.line,
+    backgroundColor: colors.bg,
+    borderColor: colors.accent,
     borderWidth: 1,
-    borderRadius: 10,
+    borderRadius: 0,
     minHeight: 48,
     paddingHorizontal: 12,
     fontSize: 17,
   },
-  title: { color: colors.text, fontSize: 30, fontWeight: '700', marginBottom: 12 },
-  warn: { color: '#ffb86b', marginBottom: 12, fontSize: 15 },
+  title: { fontFamily: fonts.heading, color: colors.accent, fontSize: 30 },
+  journey: { fontFamily: fonts.subheading, color: colors.text, fontSize: 20, textAlign: 'center' },
+  warn: { fontFamily: fonts.body, color: colors.warn, marginBottom: 12, fontSize: 15 },
   play: {
-    backgroundColor: colors.on,
-    borderRadius: 14,
     minHeight: 64,
     alignItems: 'center',
     justifyContent: 'center',
     marginBottom: 10,
   },
-  tabHeading: { color: colors.text, fontSize: 24, fontWeight: '700', marginBottom: 8 },
-  playText: { color: '#fff', fontSize: 26, fontWeight: '700' },
-  sceneRow: { flexDirection: 'row', justifyContent: 'space-between', marginBottom: 6 },
+  tabHeading: { fontFamily: fonts.heading, color: colors.text, fontSize: 28, marginBottom: 2 },
+  playText: { fontFamily: fonts.heading, color: colors.text, fontSize: 28 },
+  sceneRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 6 },
   sceneBtn: {
     flex: 1,
-    minHeight: 56,
-    marginHorizontal: 4,
-    borderRadius: 12,
-    backgroundColor: colors.line,
+    minHeight: 64,
+    marginHorizontal: 3,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  sceneBtnOn: { backgroundColor: colors.accent },
-  sceneText: { color: colors.text, fontSize: 24, fontWeight: '700' },
-  sceneTextOn: { color: '#000' },
-  positionBox: { alignItems: 'center', marginBottom: 16 },
-  position: { color: colors.accent, fontSize: 22, fontVariant: ['tabular-nums'] },
+  sceneText: { fontFamily: fonts.heading, color: colors.text, fontSize: 26 },
+  sceneTextOn: { color: colors.onText },
+  positionBox: { alignItems: 'center', marginBottom: 8 },
+  position: { fontFamily: fonts.bold, color: colors.accent, fontSize: 22, fontVariant: ['tabular-nums'] },
   group: { marginBottom: 10, paddingBottom: 6, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: colors.line },
-  note: { color: colors.dim, fontSize: 15, marginTop: 6, marginBottom: 6 },
+  note: { fontFamily: fonts.body, color: colors.dim, fontSize: 16, lineHeight: 22, marginTop: 6, marginBottom: 6 },
   pattern: { color: colors.accent, fontSize: 16, fontFamily: 'Courier', marginTop: 8, letterSpacing: 1 },
 });

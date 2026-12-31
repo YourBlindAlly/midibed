@@ -1,17 +1,10 @@
 import React, { createContext, useContext } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { engine } from './engine';
+import { Diamond, Octagon, colors, fonts } from './theme';
 import { SectionUi, defaultSectionUi, isCollapsed } from './sectionui';
 
-export const colors = {
-  bg: '#000000',
-  card: '#14161a',
-  line: '#2a2d33',
-  text: '#f2f2f2',
-  dim: '#9aa0a8',
-  accent: '#7fb7ff',
-  on: '#2f7d4f',
-};
+export { colors };
 
 let refreshTimer: ReturnType<typeof setTimeout> | null = null;
 let refreshQuiet = true;
@@ -122,10 +115,12 @@ export function Stepper({ label, value, onChange, min, max, step = 1, bigStep, w
       <Text style={styles.label}>{label}</Text>
       <View style={styles.buttons} importantForAccessibility="no-hide-descendants" accessibilityElementsHidden>
         <Pressable accessible={false} hitSlop={SLOP} style={styles.btn} onPress={() => onChange(clamp(value - step))}>
+          <Octagon fill={colors.control} edge={colors.line} cut={11} />
           <Text accessible={false} style={styles.btnText}>-</Text>
         </Pressable>
         <Text accessible={false} style={styles.value}>{text}</Text>
         <Pressable accessible={false} hitSlop={SLOP} style={styles.btn} onPress={() => onChange(clamp(value + step))}>
+          <Octagon fill={colors.control} edge={colors.line} cut={11} />
           <Text accessible={false} style={styles.btnText}>+</Text>
         </Pressable>
       </View>
@@ -175,8 +170,10 @@ export function Toggle({ label, value, onChange, hint }: ToggleProps) {
       }}
     >
       <Text style={styles.label}>{label}</Text>
-      <View style={[styles.pill, value && { backgroundColor: colors.on }]}>
-        <Text style={styles.pillText}>{value ? 'On' : 'Off'}</Text>
+      <View style={styles.pill}>
+        <Octagon fill={value ? colors.on : colors.control} edge={value ? colors.on : colors.line} cut={10} />
+        <Diamond size={7} color={value ? colors.onText : colors.dim} filled={value} />
+        <Text style={[styles.pillText, value && { color: colors.onText }]}>{value ? 'On' : 'Off'}</Text>
       </View>
     </Pressable>
   );
@@ -196,6 +193,7 @@ export function ActionButton({ label, onPress, hint }: { label: string; onPress:
         onPress();
       }}
     >
+      <Octagon fill={colors.control} edge={colors.line} cut={12} />
       <Text style={styles.actionText}>{label}</Text>
     </Pressable>
   );
@@ -247,11 +245,13 @@ export function Section({
       }}
       style={styles.sectionHead}
     >
-      <Text style={inner ? styles.innerTitle : styles.sectionTitle}>{`${closed ? '▸' : '▾'} ${title}${closed ? ' (closed)' : ''}`}</Text>
+      <Diamond size={inner ? 7 : 9} filled={!closed} />
+      <Text style={[inner ? styles.innerTitle : styles.sectionTitle, styles.headText]}>{`${title}${closed ? ' (closed)' : ''}`}</Text>
     </Pressable>
   );
   return (
     <View style={inner ? styles.inner : styles.card}>
+      {inner ? null : <Octagon fill={colors.card} edge={colors.line} cut={16} width={1} />}
       {head}
       {closed ? null : children}
     </View>
@@ -259,10 +259,11 @@ export function Section({
 }
 
 const styles = StyleSheet.create({
-  note: { color: colors.dim, fontSize: 15, marginTop: 6, marginBottom: 6 },
-  sectionHead: { minHeight: 44, justifyContent: 'center' },
+  note: { fontFamily: fonts.body, color: colors.dim, fontSize: 16, lineHeight: 22, marginTop: 6, marginBottom: 6 },
+  sectionHead: { minHeight: 44, flexDirection: 'row', alignItems: 'center' },
+  headText: { flexShrink: 1, marginLeft: 10, marginBottom: 0 },
   inner: { marginTop: 6, paddingLeft: 10, borderLeftWidth: 2, borderLeftColor: colors.line },
-  innerTitle: { color: colors.accent, fontSize: 16, fontWeight: '600', paddingVertical: 4 },
+  innerTitle: { fontFamily: fonts.subheading, color: colors.accent, fontSize: 18, paddingVertical: 4 },
   row: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -270,44 +271,40 @@ const styles = StyleSheet.create({
     minHeight: 48,
     paddingVertical: 6,
   },
-  label: { color: colors.text, fontSize: 17, flexShrink: 1, paddingRight: 12 },
-  buttons: { flexDirection: 'row', alignItems: 'center' },
+  label: { fontFamily: fonts.body, color: colors.text, fontSize: 17, flexShrink: 1, paddingRight: 12 },
+  buttons: { flexDirection: 'row', alignItems: 'center', flexShrink: 1, minWidth: 156, maxWidth: '65%' },
   btn: {
     width: 44,
+    flexShrink: 0,
     height: 44,
-    borderRadius: 8,
-    backgroundColor: colors.line,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  btnText: { color: colors.text, fontSize: 24 },
-  value: { color: colors.accent, fontSize: 18, minWidth: 64, textAlign: 'center' },
+  btnText: { fontFamily: fonts.bold, color: colors.text, fontSize: 24 },
+  value: { fontFamily: fonts.bold, color: colors.accent, fontSize: 18, minWidth: 64, flexShrink: 1, paddingHorizontal: 6, textAlign: 'center' },
   pill: {
-    minWidth: 64,
+    minWidth: 84,
+    minHeight: 40,
+    flexDirection: 'row',
+    gap: 6,
     paddingVertical: 8,
     paddingHorizontal: 14,
-    borderRadius: 16,
-    backgroundColor: colors.line,
     alignItems: 'center',
+    justifyContent: 'center',
   },
-  pillText: { color: colors.text, fontSize: 16 },
+  pillText: { fontFamily: fonts.bold, color: colors.text, fontSize: 16 },
   action: {
     minHeight: 48,
-    borderRadius: 10,
-    backgroundColor: colors.line,
     alignItems: 'center',
     justifyContent: 'center',
     marginVertical: 6,
-    paddingHorizontal: 12,
+    paddingHorizontal: 16,
+    paddingVertical: 10,
   },
-  actionText: { color: colors.accent, fontSize: 17, fontWeight: '600' },
+  actionText: { fontFamily: fonts.bold, color: colors.accent, fontSize: 17, textAlign: 'center' },
   card: {
-    backgroundColor: colors.card,
-    borderRadius: 12,
-    padding: 14,
+    padding: 16,
     marginBottom: 14,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.line,
   },
-  sectionTitle: { color: colors.text, fontSize: 20, fontWeight: '600', marginBottom: 6 },
+  sectionTitle: { fontFamily: fonts.heading, color: colors.text, fontSize: 22, marginBottom: 6 },
 });

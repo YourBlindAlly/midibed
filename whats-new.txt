@@ -1,6 +1,5 @@
-Fixes from a full check of the app.
-Your settings and journeys are protected if they ever fail to load.
-Loops stop when they should, and Stop no longer leaves notes hanging in other apps.
-Steadier timing when the screen locks, and the bed comes back properly after a phone call.
-VoiceOver starts on Play when you open or return to MidiBed, and has a place to land after a tab swipe or when a button disappears.
-Turning the bass voice off no longer cuts the pad.
+A whole new look, and a proper iPad layout.
+Turn the iPad on its side and Play, the scenes, Freeze and Hold this chord sit in a column on the left, with the settings on the right. Nothing has moved for VoiceOver.
+For people who look: octagon buttons, new colors and fonts, and a mandala that shows the drum patterns turning.
+Also in this build, fixes from a full check of the app: settings and journeys are protected if they fail to load, loops stop when they should, Stop no longer leaves notes hanging in other apps, and the bed comes back after a phone call.
+VoiceOver now starts on Play when you open or return to MidiBed, and lands on a heading after a tab swipe.

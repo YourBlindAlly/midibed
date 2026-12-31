@@ -8,7 +8,7 @@ module.exports = {
     version: '1.0.0',
     orientation: 'portrait',
     userInterfaceStyle: 'dark',
-    backgroundColor: '#000000',
+    backgroundColor: '#06120f',
     ios: {
       supportsTablet: true,
       bundleIdentifier: 'com.rustyperez.midibed',
@@ -29,6 +29,19 @@ module.exports = {
       },
     },
     web: {},
-    plugins: [],
+    plugins: [
+      // The fonts are built into the app, so text never waits for them (src/theme.tsx has the names).
+      [
+        'expo-font',
+        {
+          fonts: [
+            './assets/fonts/JosefinSans_700Bold.ttf',
+            './assets/fonts/JosefinSans_600SemiBold.ttf',
+            './assets/fonts/AtkinsonHyperlegible_400Regular.ttf',
+            './assets/fonts/AtkinsonHyperlegible_700Bold.ttf',
+          ],
+        },
+      ],
+    ],
   },
 };

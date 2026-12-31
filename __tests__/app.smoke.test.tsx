@@ -29,6 +29,9 @@ jest.mock('expo-keep-awake', () => ({
 
 import App from '../App';
 
+// Drawing every control on five tabs takes a few seconds on a busy PC.
+jest.setTimeout(20000);
+
 const labels = (tree: any) =>
   tree.root
     .findAll((n: any) => n.props && typeof n.props.accessibilityLabel === 'string')
