@@ -453,6 +453,9 @@ final class MidiBedEngine {
   private var plugDrumNotes: [Int: Int] = [:]
   /// A journey switch is waiting for its bar line, and its plugins are being got ready.
   private var pluginsWaiting = false
+  private var waitingDrumNotes: [Int: Int] = [:]
+  /// Which parts will have a plugin once those are in place, and which of them a different one (nil: not known yet).
+  private var pluginsSoon: (ready: Set<Int>, changed: Set<Int>)?
 
   /// Called on the main queue once per beat with (bar, beat), both 1-based.
   var onBeat: ((Int, Int) -> Void)?
@@ -744,6 +747,7 @@ final class MidiBedEngine {
     connectInputs()
     synth.startEngine()
     rack.onReady = { [weak self] part, ready in self?.queue.async { self?.pluginReady(part, ready) } }
+    rack.onSoon = { [weak self] ready, changed in self?.queue.async { self?.pluginsSoon = (ready, changed) } }
     synth.onNewEngine = { [weak self] e in self?.rack.use(e) }
     DispatchQueue.main.async { self.rack.use(self.synth.engine) }
 
@@ -822,7 +826,14 @@ final class MidiBedEngine {
     config = decoded
     if pluginsWaiting {
       pluginsWaiting = false
-      DispatchQueue.main.async { self.rack.commit() }
+      plugDrumNotes = waitingDrumNotes
+      let soon = pluginsSoon
+      if let soon {
+        for part in 0..<PluginPart.count where plugReady[part] != soon.ready.contains(part) || soon.changed.contains(part) {
+          handOver(part, soon.ready.contains(part))
+        }
+      }
+      DispatchQueue.main.async { self.rack.commit(told: soon != nil) }
     }
     earlyPadDone = false
     earlyBassDone = false
@@ -1548,15 +1559,22 @@ final class MidiBedEngine {
 
   /// Start the held bass and pad notes again in the part's plugin or the built-in sound (other apps are still holding
   /// theirs).
-  private func resoundHeld(drone: Bool, pad: Bool) {
+  /// `missingOnly`: leave alone the ones the part's plugin is already holding.
+  private func resoundHeld(drone: Bool, pad: Bool, missingOnly: Bool = false) {
     guard running, let cfg = config else { return }
+    let at = afterWaiting()
     func again(_ part: Int, _ notes: [HeldNote], _ velocity: Int) {
       let v = UInt8(max(1, min(127, velocity)))
-      for h in notes {
+      // A strummed note that has not started yet starts by itself.
+      for h in notes where sounding.contains(h.channel << 8 | h.note) {
         if plugReady[part] {
-          if plugSounding.contains(part << 8 | h.note) { plugFeed.post(part: part, status: 0x80, d1: UInt8(h.note), d2: 0, at: 0) }
-          plugSounding.insert(part << 8 | h.note)
-          plugFeed.post(part: part, status: 0x90, d1: UInt8(h.note), d2: v, at: 0)
+          let key = part << 8 | h.note
+          if plugSounding.contains(key) {
+            if missingOnly { continue }
+            plugFeed.post(part: part, status: 0x80, d1: UInt8(h.note), d2: 0, at: at)
+          }
+          plugSounding.insert(key)
+          plugFeed.post(part: part, status: 0x90, d1: UInt8(h.note), d2: v, at: at)
         } else if cfg.synthOut, channelSynth[h.channel] {
           synthHeld.insert(part << 12 | h.channel << 8 | h.note)
           synth.post(status: 0x90 | UInt8(h.channel), d1: UInt8(h.note), d2: v)
@@ -1565,6 +1583,12 @@ final class MidiBedEngine {
     }
     if drone { again(PluginPart.bass, heldDrone, Int(cfg.drone.velocity)) }
     if pad { again(PluginPart.pad, heldPad, Int(cfg.pad.velocity)) }
+  }
+
+  /// The time by which every note already handed to the sound has started: notes wait there for the lead.
+  private func afterWaiting() -> Double {
+    guard config?.tightTiming ?? true, running || idleTimer != nil else { return 0 }
+    return ProcessInfo.processInfo.systemUptime + currentLead() + 0.002
   }
 
   // MARK: Plugins
@@ -1582,12 +1606,24 @@ final class MidiBedEngine {
       return
     }
     queue.async {
-      self.plugDrumNotes = [:]
-      for n in c.drumNotes where self.plugDrumNotes[n.channel << 8 | n.from] == nil {
-        self.plugDrumNotes[n.channel << 8 | n.from] = max(0, min(127, n.to))
+      var notes: [Int: Int] = [:]
+      for n in c.drumNotes where notes[n.channel << 8 | n.from] == nil {
+        notes[n.channel << 8 | n.from] = max(0, min(127, n.to))
       }
       let wait = self.running && self.pendingConfig != nil
       self.pluginsWaiting = wait
+      self.pluginsSoon = nil
+      if wait {
+        self.waitingDrumNotes = notes
+      } else if notes != self.plugDrumNotes {
+        // Drums still ringing end under their old notes.
+        let at = self.afterWaiting()
+        for key in self.plugSounding where key >> 8 == PluginPart.drums {
+          self.plugFeed.post(part: PluginPart.drums, status: 0x80, d1: UInt8(key & 0x7F), d2: 0, at: at)
+        }
+        self.plugSounding = self.plugSounding.filter { $0 >> 8 != PluginPart.drums }
+        self.plugDrumNotes = notes
+      }
       DispatchQueue.main.async {
         self.rack.prepare(c.plugins)
         if !wait { self.rack.commit() }
@@ -1595,23 +1631,33 @@ final class MidiBedEngine {
     }
   }
 
-  /// A part's plugin has just become able to play, or no longer is: the held notes move over to whatever plays the part now.
+  /// A part's plugin has just become able to play, or no longer is.
   private func pluginReady(_ part: Int, _ ready: Bool) {
     guard part >= 0, part < PluginPart.count, plugReady[part] != ready else { return }
+    handOver(part, ready)
+  }
+
+  /// From now on a different sound plays the part: notes held in the old one end, and held bass and pad notes start in
+  /// the new one, once the tick being made is finished.
+  private func handOver(_ part: Int, _ ready: Bool) {
     plugReady[part] = ready
+    plugSounding = plugSounding.filter { $0 >> 8 != part }
     if ready {
+      let at = afterWaiting()
       for key in synthHeld where key >> 12 == part {
-        synth.post(status: 0x80 | UInt8((key >> 8) & 0x0F), d1: UInt8(key & 0x7F), d2: 0)
+        synth.post(status: 0x80 | UInt8((key >> 8) & 0x0F), d1: UInt8(key & 0x7F), d2: 0, at: at)
       }
       synthHeld = synthHeld.filter { $0 >> 12 != part }
       if let cfg = config, part == PluginPart.bass || part == PluginPart.pad {
         let ch = max(0, min(15, part == PluginPart.bass ? cfg.drone.channel : cfg.pad.channel))
         setPluginFade(part, channelLastCC[ch] ?? 127)
       }
-    } else {
-      plugSounding = plugSounding.filter { $0 >> 8 != part }
     }
-    resoundHeld(drone: part == PluginPart.bass, pad: part == PluginPart.pad)
+    guard part == PluginPart.bass || part == PluginPart.pad else { return }
+    queue.async {
+      guard self.plugReady[part] == ready else { return }
+      self.resoundHeld(drone: part == PluginPart.bass, pad: part == PluginPart.pad, missingOnly: ready)
+    }
   }
 
   private func setPluginFade(_ part: Int, _ value: Int) {

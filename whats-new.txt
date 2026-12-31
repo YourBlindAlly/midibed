@@ -1,6 +1,4 @@
-A whole new look, and a proper iPad layout.
-Turn the iPad on its side and Play, the scenes, Freeze and Hold this chord sit in a column on the left, with the settings on the right. Nothing has moved for VoiceOver.
-For people who look: octagon buttons, new colors and fonts, and a mandala that shows the drum patterns turning.
-Also in this build, fixes from a full check of the app: settings and journeys are protected if they fail to load, loops stop when they should, Stop no longer leaves notes hanging in other apps, and the bed comes back after a phone call.
-VoiceOver now starts on Play when you open or return to MidiBed, and lands on a heading after a tab swipe.
-Sharing the backup file or the grooves file now really attaches the file.
+Instrument plugins. Every part can now be played by an AUv3 plugin inside MidiBed: bass drone, chord pad, keys, MidiDancer, both MidiWeave lines and the drums. On the Parts tab each part has a plugin section. Choose one, press Use, and flick through its presets and controls. The choice and its sound are saved with the journey and go into your backup.
+A drum plugin starts from the standard MIDI drum notes, and you can change any of them by ear.
+The mandala now breathes with the bass and the pad, and shows the chords, so it is not bare when the drums are off.
+New starter journeys follow your own taste: scenes that move on and finish by themselves, longer phrases for one chord scenes, and no built-in shaker or tambourine. Your own journeys are not changed.

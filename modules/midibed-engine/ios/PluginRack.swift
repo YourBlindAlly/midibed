@@ -201,6 +201,9 @@ final class PluginRack {
 
   /// A part's plugin can play now, or no longer can (the built-in sound then plays the part).
   var onReady: ((Int, Bool) -> Void)?
+  /// How things will stand once what is being got ready takes over: which parts a plugin will play, and which of those
+  /// get a different plugin. The engine then changes over on the bar line itself, not when this thread gets to it.
+  var onSoon: ((Set<Int>, Set<Int>) -> Void)?
   /// News for the screen: {part, state, name, message}.
   var onNews: (([String: Any?]) -> Void)?
 
@@ -256,6 +259,22 @@ final class PluginRack {
       if let c = coming[part], c.isSame(as: w), !c.trouble, c.soundId == w.soundId { continue }
       coming[part] = load(w, part)
     }
+    tellSoon()
+  }
+
+  private func tellSoon() {
+    var ready = Set<Int>(), changed = Set<Int>()
+    for w in target {
+      if let c = coming[w.part] {
+        if c.unit != nil, !c.trouble {
+          ready.insert(w.part)
+          changed.insert(w.part)
+        }
+      } else if let l = current[w.part], l.joined {
+        ready.insert(w.part)
+      }
+    }
+    onSoon?(ready, changed)
   }
 
   /// Whether the plugin now on the part can carry on for `w`. Going back to a sound that was never saved means
@@ -265,8 +284,9 @@ final class PluginRack {
     return w.soundId == l.soundId || !w.soundId.isEmpty
   }
 
-  /// What was got ready takes over.
-  func commit() {
+  /// What was got ready takes over. `told`: the engine has already changed over (see `onSoon`), so a plugin giving way
+  /// to one that is loaded is not reported as gone.
+  func commit(told: Bool = false) {
     for part in 0..<PluginPart.count {
       let w = target.first { $0.part == part }
       if w == nil, current[part] == nil { continue }
@@ -280,7 +300,7 @@ final class PluginRack {
         }
         continue
       }
-      if let old = current[part] { pull(old, part) }
+      if let old = current[part] { pull(old, part, quiet: told && coming[part]?.unit != nil) }
       current[part] = coming[part]
       coming[part] = nil
       if current[part] != nil { join(part) }
@@ -302,6 +322,8 @@ final class PluginRack {
           if self.current[part] === l {
             self.join(part)
             self.tell(part)
+          } else {
+            self.tellSoon()
           }
         } else {
           l.trouble = true
@@ -364,6 +386,7 @@ final class PluginRack {
     let format = unit.outputFormat(forBus: 0).channelCount == 1 ? f.mono : f.stereo
     guard au.outputBusses.count > 0, au.renderResourcesAllocated || (try? au.outputBusses[0].setFormat(format)) != nil else {
       l.trouble = true
+      onReady?(part, false)
       tell(part, "\(l.w.name) cannot be used here, because its sound does not fit MidiBed's.")
       return
     }
@@ -388,6 +411,7 @@ final class PluginRack {
     guard let block = au.scheduleMIDIEventBlock else {
       engine.detach(unit)
       l.trouble = true
+      onReady?(part, false)
       tell(part, "\(l.w.name) does not take notes, so it cannot play this part.")
       return
     }
@@ -413,10 +437,10 @@ final class PluginRack {
     bus.pan = outputMode == 2 ? -1 : outputMode == 3 ? 1 : 0
   }
 
-  private func pull(_ l: Loaded, _ part: Int) {
+  private func pull(_ l: Loaded, _ part: Int, quiet: Bool = false) {
     if l.joined {
       feed.setBlock(part, nil)
-      onReady?(part, false)
+      if !quiet { onReady?(part, false) }
     }
     l.joined = false
     if let unit = l.unit { unit.engine?.detach(unit) }
