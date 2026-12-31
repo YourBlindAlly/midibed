@@ -66,6 +66,8 @@ function parseEffects(raw: unknown): PluginEffect[] {
   }
   return out;
 }
+/** Lumbeat's controls that only shape its own patterns, so they do nothing in Sound Module (Rusty, on Soft Drummer). */
+export const LUMBEAT_PATTERN_CONTROLS = /^(jam|intensity|pattern)\b/i;
 /** How many controls the page shows at a time. */
 export const CONTROLS_PER_PAGE = 20;
 

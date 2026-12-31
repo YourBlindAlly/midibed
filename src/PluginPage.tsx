@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
 import { ActionButton, Note, Section, Stepper, Toggle } from './controls';
 import { engine } from './engine';
-import { CONTROLS_PER_PAGE, PLUGIN_PARTS, PLUGIN_PART_NAMES, PluginChoice, PluginInfo, PluginNews, PluginPart, PluginSlot, LUMBEAT_MODE_CC, isLumbeat, samePlugin } from './plugins';
+import { CONTROLS_PER_PAGE, PLUGIN_PARTS, PLUGIN_PART_NAMES, PluginChoice, PluginInfo, PluginNews, PluginPart, PluginSlot, LUMBEAT_MODE_CC, LUMBEAT_PATTERN_CONTROLS, isLumbeat, samePlugin } from './plugins';
 import { colors, fonts } from './theme';
 
 type Props = {
@@ -36,11 +36,13 @@ type SoundProps = {
   news: PluginNews | undefined;
   ready: boolean;
   onSoundChanged: () => void;
+  /** Controls whose names match this are left out. */
+  hide?: RegExp;
   children?: React.ReactNode;
 };
 
 /** A plugin's presets and controls, the same for an instrument and for an effect. */
-export function PluginSound({ place: n, name, news, ready, onSoundChanged, children }: SoundProps) {
+export function PluginSound({ place: n, name, news, ready, onSoundChanged, hide, children }: SoundProps) {
   const [info, setInfo] = useState<PluginInfo | null>(null);
   const [page, setPage] = useState(0);
   const read = useCallback(
@@ -92,7 +94,7 @@ export function PluginSound({ place: n, name, news, ready, onSoundChanged, child
               onChange={setPage}
             />
           )}
-          {info.controls.map((c) => (
+          {info.controls.filter((c) => !hide?.test(c.name)).map((c) => (
             <FlickRow
               key={c.id}
               label={c.name}
@@ -202,7 +204,7 @@ export function PluginPage({ part, slot, news, choices, onLook, onChoose, onLeve
               label="Sound Module"
               value={slot.soundModule !== false}
               onChange={onSoundModule}
-              hint="On, this Lumbeat drummer plays MidiBed's drums instead of its own patterns. It needs MIDI channel 10"
+              hint="On, this Lumbeat drummer plays MidiBed's drums instead of its own patterns"
             />
           )}
           {status === 'ready' && (
@@ -235,7 +237,7 @@ export function PluginPage({ part, slot, news, choices, onLook, onChoose, onLeve
               />
             </Section>
           )}
-          <PluginSound place={n} name={slot.name} news={news} ready={status === 'ready'} onSoundChanged={onSoundChanged}>
+          <PluginSound place={n} name={slot.name} news={news} ready={status === 'ready'} onSoundChanged={onSoundChanged} hide={part === 'drums' && isLumbeat(slot) && slot.soundModule !== false ? LUMBEAT_PATTERN_CONTROLS : undefined}>
             {children}
           </PluginSound>
           {effects}

@@ -123,3 +123,16 @@ test('a Lumbeat drummer gets its mode control, and each flick sends the next val
   await flick(r, 'Pop Drummer MIDI channel');
   expect(all.onChannel).toHaveBeenCalledWith(10);
 });
+
+test("in Sound Module, Lumbeat's pattern controls are left out", async () => {
+  const controls = ['Jam', 'Intensity', 'Pattern', 'Kit'].map((name, i) => ({ id: String(i), name, value: '1' }));
+  (engine.pluginInfo as jest.Mock).mockResolvedValue({ part: 6, state: 'ready', name: 'Soft Drummer', presetCount: 0, preset: '', controlCount: 4, controls });
+  for (const on of [true, false]) {
+    const slot = { ...piano, name: 'Soft Drummer', soundId: '', level: 80, channel: 9, effects: [], ...(on ? {} : { soundModule: false }) };
+    const { node } = draw({ part: 'drums', slot, news: { part: 6, state: 'ready', name: 'Soft Drummer' } });
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    let r: any;
+    await act(async () => { r = renderer.create(node); });
+    expect(['Jam', 'Intensity', 'Pattern', 'Kit'].filter((n) => find(r, n))).toEqual(on ? ['Kit'] : ['Jam', 'Intensity', 'Pattern', 'Kit']);
+  }
+});
