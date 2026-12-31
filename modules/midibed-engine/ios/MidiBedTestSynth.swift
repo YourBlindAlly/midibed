@@ -140,7 +140,9 @@ final class MidiBedTestSynth {
     var group = -1
   }
 
-  private var engine = AVAudioEngine()
+  private(set) var engine = AVAudioEngine()
+  /// A new audio engine had to be made (main queue): whatever else was joined to the old one has to move over.
+  var onNewEngine: ((AVAudioEngine) -> Void)?
   private var sourceNode: AVAudioSourceNode?
   private var sampleRate: Float = 44100
 
@@ -709,6 +711,7 @@ final class MidiBedTestSynth {
     sourceNode = nil
     engine = AVAudioEngine()
     startEngine()
+    onNewEngine?(engine)
   }
 
   /// Restarts the engine after an audio-session interruption (phone call etc.).
@@ -743,6 +746,9 @@ final class MidiBedTestSynth {
   private func machSeconds(_ t: UInt64) -> Double {
     Double(t) * Double(timebase.numer) / Double(timebase.denom) / 1_000_000_000
   }
+
+  /// The engine clock's time for a moment on the audio host clock.
+  func engineTime(ofHost t: UInt64) -> Double { machSeconds(t) + clockOffset }
 
   /// Measure the engine clock against the audio host clock (call it now and then from the control side).
   func syncClock() {

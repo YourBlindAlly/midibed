@@ -1,3 +1,4 @@
+import type { PluginChoice, PluginInfo, PluginNews } from './plugins';
 import type { BeatPayload, EndingPayload, MidiDevicePayload, MidiInPayload, MotionPayload, RecordingPayload, SceneEventPayload } from '../modules/midibed-engine/src/MidiBedEngine.types';
 
 /**
@@ -45,7 +46,16 @@ type Native = {
   setNetwork(json: string): void;
   sendReaperSignal(start: boolean): void;
   networkInfo(): { enabled: boolean; name: string; port: number; connections: number };
-  sendNote(channel: number, note: number, velocity: number, durationMs: number): void;
+  sendNote(channel: number, note: number, velocity: number, durationMs: number, part: number): void;
+  findPlugins(): Promise<PluginChoice[]>;
+  setPlugins(json: string): void;
+  setPluginLevel(part: number, level: number): void;
+  restartPlugin(part: number): void;
+  pluginInfo(part: number, from: number, count: number): Promise<PluginInfo>;
+  stepPluginPreset(part: number, by: number): Promise<string>;
+  stepPluginControl(part: number, id: string, by: number): Promise<string>;
+  takePluginSound(part: number): Promise<{ id: string; data: string } | null>;
+  addListener(name: 'onPlugin', cb: (e: PluginNews) => void): unknown;
   playTransitionNow(shape: number, color: number, beats: number, level: number): void;
   sendProgramChange(channel: number, program: number, bankMSB: number, bankLSB: number, loops: boolean): void;
   addListener(name: 'onBeat', cb: (e: BeatPayload) => void): unknown;
@@ -81,6 +91,23 @@ export function onBeat(cb: (e: BeatPayload) => void): () => void {
   beatSubscribers.add(cb);
   return () => {
     beatSubscribers.delete(cb);
+  };
+}
+
+const pluginSubscribers = new Set<(e: PluginNews) => void>();
+let pluginHooked = false;
+
+/** A part's plugin finished loading, failed, or was changed. One native listener, fanned out. */
+export function onPlugin(cb: (e: PluginNews) => void): () => void {
+  if (native && !pluginHooked) {
+    pluginHooked = true;
+    native.addListener('onPlugin', (e) => {
+      pluginSubscribers.forEach((fn) => fn(e));
+    });
+  }
+  pluginSubscribers.add(cb);
+  return () => {
+    pluginSubscribers.delete(cb);
   };
 }
 
@@ -294,8 +321,18 @@ export const engine = {
   /** A part's level for the built-in sound only (nothing goes out to other apps). */
   setSynthLevel: (channel: number, value: number) => native?.setSynthLevel(channel, value),
   /** One note, for auditioning which channel and note a receiving app answers to. */
-  sendNote: (channel: number, note: number, velocity = 100, durationMs = 250) =>
-    native?.sendNote(channel, note, velocity, durationMs),
+  /** With a part number (src/plugins.ts), that part's plugin plays it if it has one. */
+  sendNote: (channel: number, note: number, velocity = 100, durationMs = 250, part = -1) =>
+    native?.sendNote(channel, note, velocity, durationMs, part),
+  // Plugins (src/plugins.ts, PluginRack.swift)
+  findPlugins: async (): Promise<PluginChoice[]> => (native ? native.findPlugins() : []),
+  setPlugins: (json: string) => native?.setPlugins(json),
+  setPluginLevel: (part: number, level: number) => native?.setPluginLevel(part, level),
+  restartPlugin: (part: number) => native?.restartPlugin(part),
+  pluginInfo: async (part: number, from: number, count: number): Promise<PluginInfo | null> => (native ? native.pluginInfo(part, from, count) : null),
+  stepPluginPreset: async (part: number, by: number): Promise<string> => (native ? native.stepPluginPreset(part, by) : ''),
+  stepPluginControl: async (part: number, id: string, by: number): Promise<string> => (native ? native.stepPluginControl(part, id, by) : ''),
+  takePluginSound: async (part: number) => (native ? native.takePluginSound(part) : null),
   /** Hear a transition sound right now (for choosing settings). */
   playTransitionNow: (shape: number, color: number, beats: number, level: number) =>
     native?.playTransitionNow(shape, color, beats, level),

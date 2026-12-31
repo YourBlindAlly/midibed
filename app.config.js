@@ -13,6 +13,9 @@ module.exports = {
       supportsTablet: true,
       bundleIdentifier: 'com.rustyperez.midibed',
       buildNumber: process.env.BUILD_NUMBER || '1',
+      // Without this iOS does not show other makers' plugins to MidiBed (see 'Plugin host' in ROADMAP.md). It has nothing
+      // else to do with the old Inter-App Audio.
+      entitlements: { 'inter-app-audio': true },
       infoPlist: {
         // Keeps the process (and its CoreMIDI scheduler) alive while AUM or a
         // synth app is in front. Works because the built-in synth's audio

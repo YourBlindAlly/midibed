@@ -270,6 +270,10 @@ export type PartOutput = { midi: boolean; synth: boolean };
 export type OutputsState = { bass: PartOutput; pad: PartOutput; dancer: PartOutput; drums: PartOutput; loops: PartOutput; keys: PartOutput };
 
 export type BedState = {
+  /** The plugins on this journey's parts (JSON text, src/plugins.ts). */
+  plugins: string;
+  /** The notes each drum plugin wants, where they are not the standard ones (JSON text; for every journey). */
+  pluginDrumNotes: string;
   /** Per part: send it out as MIDI, and/or play it in the built-in sound. Global routing. */
   outputs: OutputsState;
   /** Drum fills (see fill.ts). Saved per scene. */
@@ -440,6 +444,8 @@ export type Journey = {
   activeScene: number;
   scenes: SceneData[];
   sounds: JourneySound[];
+  /** The plugins on the parts (JSON text, src/plugins.ts). */
+  plugins: string;
 };
 
 export const MAX_JOURNEYS = 24;
@@ -792,6 +798,7 @@ export function captureJourney(s: BedState): Journey {
     activeScene: s.activeScene,
     scenes: s.scenes.map((sc, i) => (i === s.activeScene ? captureScene(s) : sc)),
     sounds: s.sounds.map((sl) => ({ program: sl.program, sendBank: sl.sendBank, bankMSB: sl.bankMSB, bankLSB: sl.bankLSB, managed: sl.managed })),
+    plugins: s.plugins,
   };
 }
 
@@ -805,6 +812,7 @@ export function applyJourney(s: BedState, j: Journey): BedState {
     scenes: j.scenes,
     activeScene: j.activeScene,
     sounds: s.sounds.map((sl, i) => ({ ...sl, ...j.sounds[i] })),
+    plugins: j.plugins ?? '{}',
   };
   return applyScene(withJourney, j.scenes[j.activeScene]);
 }
@@ -821,7 +829,7 @@ export function newJourney(s: BedState): BedState {
   if (s.journeys.length >= MAX_JOURNEYS) return s;
   const saved = s.journeys.map((j, i) => (i === s.activeJourney ? captureJourney(s) : j));
   const fresh: Journey = {
-    ...captureJourney({ ...defaultState, drone: { ...defaultState.drone, root: s.drone.root }, bpm: s.bpm, sounds: s.sounds }),
+    ...captureJourney({ ...defaultState, drone: { ...defaultState.drone, root: s.drone.root }, bpm: s.bpm, sounds: s.sounds, plugins: s.plugins }),
     name: `Journey ${nextJourneyNumber(saved)}`,
   };
   return { ...applyJourney(s, fresh), journeys: [...saved, fresh], activeJourney: saved.length };
@@ -876,6 +884,8 @@ const baseState: Omit<BedState, 'scenes' | 'activeScene' | 'journeys' | 'activeJ
   loopMaster: 100,
   loopMatchVersion: 1,
   outputMode: 0,
+  plugins: '{}',
+  pluginDrumNotes: '{}',
   chordLead: 100,
   bassLead: 0,
   loopAutoNudge: true,

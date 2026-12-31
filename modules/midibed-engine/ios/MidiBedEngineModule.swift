@@ -8,7 +8,7 @@ public class MidiBedEngineModule: Module {
   public func definition() -> ModuleDefinition {
     Name("MidiBedEngine")
 
-    Events("onBeat", "onMotion", "onScene", "onMidiIn", "onEnding", "onEnded", "onRecording", "onMidiDevice", "onChordHold")
+    Events("onBeat", "onMotion", "onScene", "onMidiIn", "onEnding", "onEnded", "onRecording", "onMidiDevice", "onChordHold", "onPlugin")
 
     // The screen-wide container that receives VoiceOver's three-finger page swipe.
     View(MidiBedPagerView.self) {
@@ -44,7 +44,43 @@ public class MidiBedEngineModule: Module {
       self.engine.onChordHold = { [weak self] body in
         self?.sendEvent("onChordHold", body)
       }
+      self.engine.rack.onNews = { [weak self] body in
+        self?.sendEvent("onPlugin", body)
+      }
     }
+
+    // Plugins (PluginRack.swift). Everything about them happens on the main queue.
+    AsyncFunction("findPlugins") { (promise: Promise) in
+      PluginRack.find { promise.resolve($0) }
+    }
+
+    Function("setPlugins") { (json: String) in
+      self.engine.setPlugins(json: json)
+    }
+
+    Function("setPluginLevel") { (part: Int, level: Double) in
+      DispatchQueue.main.async { self.engine.rack.setLevel(part, Float(level)) }
+    }
+
+    Function("restartPlugin") { (part: Int) in
+      DispatchQueue.main.async { self.engine.rack.restart(part) }
+    }
+
+    AsyncFunction("pluginInfo") { (part: Int, from: Int, count: Int) -> [String: Any] in
+      return self.engine.rack.info(part, from: from, count: count)
+    }.runOnQueue(.main)
+
+    AsyncFunction("stepPluginPreset") { (part: Int, by: Int) -> String in
+      return self.engine.rack.stepPreset(part, by)
+    }.runOnQueue(.main)
+
+    AsyncFunction("stepPluginControl") { (part: Int, id: String, by: Int) -> String in
+      return self.engine.rack.stepControl(part, id, by)
+    }.runOnQueue(.main)
+
+    AsyncFunction("takePluginSound") { (part: Int) -> [String: String]? in
+      return self.engine.rack.takeSound(part)
+    }.runOnQueue(.main)
 
     Function("setDrumVoices") { (json: String) in
       self.engine.setDrumVoices(json: json)
@@ -197,8 +233,8 @@ public class MidiBedEngineModule: Module {
       self.engine.setSynthLevel(channel: channel, value: value)
     }
 
-    Function("sendNote") { (channel: Int, note: Int, velocity: Int, durationMs: Int) in
-      self.engine.sendNote(channel: channel, note: note, velocity: velocity, durationMs: durationMs)
+    Function("sendNote") { (channel: Int, note: Int, velocity: Int, durationMs: Int, part: Int) in
+      self.engine.sendNote(channel: channel, note: note, velocity: velocity, durationMs: durationMs, part: part)
     }
 
     Function("playTransitionNow") { (shape: Int, color: Int, beats: Double, level: Double) in

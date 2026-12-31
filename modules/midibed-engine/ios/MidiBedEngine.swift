@@ -439,6 +439,21 @@ final class MidiBedEngine {
   private var channelSynth = [Bool](repeating: true, count: 16)
   let synth = MidiBedTestSynth()
 
+  // Plugins (PluginRack.swift): one instrument for each part. Notes are routed by PART, not by MIDI channel, because
+  // parts can share a channel. A part whose plugin is ready is silent in the built-in sound; until it is ready, and
+  // if it fails, the built-in sound plays the part.
+  private lazy var plugFeed = PluginFeed(synth: synth)
+  lazy var rack = PluginRack(feed: plugFeed)
+  private var plugReady = [Bool](repeating: false, count: PluginPart.count)
+  /// Notes a plugin is holding (part << 8 | note), and notes parts have started in the built-in sound
+  /// (part << 12 | channel << 8 | note), so each note is ended where it was started.
+  private var plugSounding = Set<Int>()
+  private var synthHeld = Set<Int>()
+  /// The drum plugin's own notes: (channel << 8 | note MidiBed sends) to the note the plugin wants.
+  private var plugDrumNotes: [Int: Int] = [:]
+  /// A journey switch is waiting for its bar line, and its plugins are being got ready.
+  private var pluginsWaiting = false
+
   /// Called on the main queue once per beat with (bar, beat), both 1-based.
   var onBeat: ((Int, Int) -> Void)?
 
@@ -498,6 +513,7 @@ final class MidiBedEngine {
     var d2: UInt8
     var port: Int = 0 // 1 = the loops app's own MIDI source (when the loops use their own port)
     var gain: Float = 1 // the built-in sound's volume for this one note (MidiWeave line level)
+    var part: Int = -1 // the part that plays it (PluginPart), so it can find that part's plugin; -1 = no part
   }
   private var pending: [Pending] = []
 
@@ -727,6 +743,9 @@ final class MidiBedEngine {
     MIDIOutputPortCreate(client, "MidiBed Network Out" as CFString, &netOutPort)
     connectInputs()
     synth.startEngine()
+    rack.onReady = { [weak self] part, ready in self?.queue.async { self?.pluginReady(part, ready) } }
+    synth.onNewEngine = { [weak self] e in self?.rack.use(e) }
+    DispatchQueue.main.async { self.rack.use(self.synth.engine) }
 
     NotificationCenter.default.addObserver(
       forName: AVAudioSession.interruptionNotification, object: nil, queue: .main
@@ -801,6 +820,10 @@ final class MidiBedEngine {
   private func install(_ decoded: MidiBedConfig, atBar: Bool) {
     let previous = config
     config = decoded
+    if pluginsWaiting {
+      pluginsWaiting = false
+      DispatchQueue.main.async { self.rack.commit() }
+    }
     earlyPadDone = false
     earlyBassDone = false
     // A scene that brings a drum in on a bar line: with 'drums hard' it hits at full volume (a strong
@@ -1001,13 +1024,15 @@ final class MidiBedEngine {
       let changed = self.synth.bassOn != c.enabled
       self.synth.configureBass(on: c.enabled, exclusive: c.exclusive, values: c.values.map { Float($0) })
       // The held bass note moves over to its new sound straight away.
-      if changed { self.resoundHeld(drone: true, pad: false) }
+      if changed && !self.plugReady[PluginPart.bass] { self.resoundHeld(drone: true, pad: false) }
     }
   }
 
   /// The built-in sound's output: 0 stereo, 1 mono both sides, 2 mono left only, 3 mono right only.
   func setOutputMode(mode: Int) {
-    synth.outputMode = max(0, min(3, mode))
+    let m = max(0, min(3, mode))
+    synth.outputMode = m
+    DispatchQueue.main.async { self.rack.setOutputMode(m) }
   }
 
   /// Filter presets for the built-in sound: per part (bass, pad, MidiDancer, drums) a mode (0 none, 1 low-pass,
@@ -1388,6 +1413,7 @@ final class MidiBedEngine {
         self.sendMIDI(m.status, m.d1, m.d2, to: m.ports)
       }
       self.synth.flush()
+      self.plugFeed.flush()
       self.pendingNoise.removeAll()
       self.pendingIsAuto = false
       self.fillStartTick = 0
@@ -1455,15 +1481,16 @@ final class MidiBedEngine {
 
   /// A single note for auditioning routing (which channel/note a receiving app
   /// answers to). Works whether or not the transport is running.
-  func sendNote(channel: Int, note: Int, velocity: Int, durationMs: Int) {
+  /// With a `part`, that part's plugin plays it if it has one.
+  func sendNote(channel: Int, note: Int, velocity: Int, durationMs: Int, part: Int = -1) {
     queue.async {
       let ch = UInt8(max(0, min(15, channel)))
       let n = UInt8(max(0, min(127, note)))
       let v = UInt8(max(1, min(127, velocity)))
-      self.emit(0x90 | ch, n, v)
+      self.emit(0x90 | ch, n, v, part: part)
       let ms = max(20, min(5000, durationMs))
       self.queue.asyncAfter(deadline: .now() + .milliseconds(ms)) { [weak self] in
-        self?.emit(0x80 | ch, n, 0)
+        self?.emit(0x80 | ch, n, 0, part: part)
       }
     }
   }
@@ -1505,6 +1532,7 @@ final class MidiBedEngine {
       self.pending.removeAll { ($0.status & 0xF0) == 0x90 && $0.d2 > 0 }
       self.delayedMIDI.removeAll { ($0.status & 0xF0) == 0x90 && $0.d2 > 0 }
       self.synth.flush()
+      self.plugFeed.flush()
       self.heldDrone.removeAll()
       self.heldPad.removeAll()
       self.silence()
@@ -1518,16 +1546,145 @@ final class MidiBedEngine {
     }
   }
 
-  /// Start the held bass and pad notes again in the built-in sound only (other apps are still holding theirs).
+  /// Start the held bass and pad notes again in the part's plugin or the built-in sound (other apps are still holding
+  /// theirs).
   private func resoundHeld(drone: Bool, pad: Bool) {
-    guard running, let cfg = config, cfg.synthOut else { return }
-    func again(_ notes: [HeldNote], _ velocity: Int) {
-      for h in notes where channelSynth[h.channel] {
-        synth.post(status: 0x90 | UInt8(h.channel), d1: UInt8(h.note), d2: UInt8(max(1, min(127, velocity))))
+    guard running, let cfg = config else { return }
+    func again(_ part: Int, _ notes: [HeldNote], _ velocity: Int) {
+      let v = UInt8(max(1, min(127, velocity)))
+      for h in notes {
+        if plugReady[part] {
+          if plugSounding.contains(part << 8 | h.note) { plugFeed.post(part: part, status: 0x80, d1: UInt8(h.note), d2: 0, at: 0) }
+          plugSounding.insert(part << 8 | h.note)
+          plugFeed.post(part: part, status: 0x90, d1: UInt8(h.note), d2: v, at: 0)
+        } else if cfg.synthOut, channelSynth[h.channel] {
+          synthHeld.insert(part << 12 | h.channel << 8 | h.note)
+          synth.post(status: 0x90 | UInt8(h.channel), d1: UInt8(h.note), d2: v)
+        }
       }
     }
-    if drone { again(heldDrone, Int(cfg.drone.velocity)) }
-    if pad { again(heldPad, Int(cfg.pad.velocity)) }
+    if drone { again(PluginPart.bass, heldDrone, Int(cfg.drone.velocity)) }
+    if pad { again(PluginPart.pad, heldPad, Int(cfg.pad.velocity)) }
+  }
+
+  // MARK: Plugins
+
+  /// Which plugin plays which part. While a journey or scene switch waits for its bar line they are only got ready, and
+  /// take over on that bar line.
+  func setPlugins(json: String) {
+    struct Setup: Decodable {
+      struct DrumNote: Decodable { var channel: Int; var from: Int; var to: Int }
+      var plugins: [PluginRack.Wanted]
+      var drumNotes: [DrumNote]
+    }
+    guard let data = json.data(using: .utf8), let c = try? JSONDecoder().decode(Setup.self, from: data) else {
+      NSLog("MidiBedEngine: could not decode plugins")
+      return
+    }
+    queue.async {
+      self.plugDrumNotes = [:]
+      for n in c.drumNotes where self.plugDrumNotes[n.channel << 8 | n.from] == nil {
+        self.plugDrumNotes[n.channel << 8 | n.from] = max(0, min(127, n.to))
+      }
+      let wait = self.running && self.pendingConfig != nil
+      self.pluginsWaiting = wait
+      DispatchQueue.main.async {
+        self.rack.prepare(c.plugins)
+        if !wait { self.rack.commit() }
+      }
+    }
+  }
+
+  /// A part's plugin has just become able to play, or no longer is: the held notes move over to whatever plays the part now.
+  private func pluginReady(_ part: Int, _ ready: Bool) {
+    guard part >= 0, part < PluginPart.count, plugReady[part] != ready else { return }
+    plugReady[part] = ready
+    if ready {
+      for key in synthHeld where key >> 12 == part {
+        synth.post(status: 0x80 | UInt8((key >> 8) & 0x0F), d1: UInt8(key & 0x7F), d2: 0)
+      }
+      synthHeld = synthHeld.filter { $0 >> 12 != part }
+      if let cfg = config, part == PluginPart.bass || part == PluginPart.pad {
+        let ch = max(0, min(15, part == PluginPart.bass ? cfg.drone.channel : cfg.pad.channel))
+        setPluginFade(part, channelLastCC[ch] ?? 127)
+      }
+    } else {
+      plugSounding = plugSounding.filter { $0 >> 8 != part }
+    }
+    resoundHeld(drone: part == PluginPart.bass, pad: part == PluginPart.pad)
+  }
+
+  private func setPluginFade(_ part: Int, _ value: Int) {
+    let v = Float(max(0, min(127, value))) / 127
+    DispatchQueue.main.async { self.rack.setFade(part, v) }
+  }
+
+  /// The plugin that plays a part's notes, or -1 for the built-in sound. MidiDancer or a MidiWeave line that plays the
+  /// keys' sound plays the keys' plugin too, unless it has one of its own.
+  private func pluginFor(_ part: Int, channel: Int) -> Int {
+    guard part >= 0, part < PluginPart.count else { return -1 }
+    if plugReady[part] { return part }
+    if part >= PluginPart.dancer, part <= PluginPart.weave2, plugReady[PluginPart.keys], config?.keys?.channel == channel { return PluginPart.keys }
+    return -1
+  }
+
+  /// Hands one message to the plugins. True when the built-in sound should not have it.
+  private func sendToPlugins(_ status: UInt8, _ d1: UInt8, _ d2: UInt8, part: Int, at time: Double, gain: Float) -> Bool {
+    let kind = status & 0xF0
+    let ch = Int(status & 0x0F)
+    let plug = pluginFor(part, channel: ch)
+    if kind == 0x80 || kind == 0x90 {
+      guard part >= 0, part < PluginPart.count else { return false }
+      let key = part << 12 | ch << 8 | Int(d1)
+      func own(_ p: Int) -> Int { p == PluginPart.drums ? plugDrumNotes[ch << 8 | Int(d1)] ?? Int(d1) : Int(d1) }
+      if kind == 0x90 && d2 > 0 {
+        guard plug >= 0 else {
+          synthHeld.insert(key)
+          return false
+        }
+        let note = own(plug)
+        let v = max(1, min(127, Int((Float(d2) * gain).rounded())))
+        plugSounding.insert(plug << 8 | note)
+        plugFeed.post(part: plug, status: 0x90, d1: UInt8(note), d2: UInt8(v), at: time)
+        return true
+      }
+      // The end of a note goes wherever the note was started.
+      for p in Set([part, plug]) where p >= 0 {
+        if plugSounding.remove(p << 8 | own(p)) != nil { plugFeed.post(part: p, status: 0x80, d1: UInt8(own(p)), d2: 0, at: time) }
+      }
+      let began = synthHeld.remove(key) != nil
+      return plug >= 0 && !began
+    }
+    guard kind == 0xB0 || kind == 0xE0 else { return false }
+    if part >= 0 {
+      // MidiDancer's bends and vibrato.
+      if plug >= 0 { plugFeed.post(part: plug, status: kind, d1: d1, d2: d2, at: time) }
+      return plug >= 0
+    }
+    // Control changes sent to a channel (fades, filter movement) reach every plugin whose part is on that channel. Fades
+    // move the plugin's own volume, because many plugins ignore volume messages. Levels, bank changes and the
+    // all-notes-off messages have their own ways there.
+    guard kind == 0xB0, let cfg = config, plugReady.contains(true), ![0, 7, 32, 120, 123].contains(d1) else { return false }
+    let channels = [cfg.drone.channel, cfg.pad.channel, cfg.keys?.channel ?? -1, cfg.dancer.channel, -1, -1, cfg.drums.first?.channel ?? -1]
+    for p in 0..<PluginPart.count where plugReady[p] && channels[p] == ch {
+      if Int(d1) == cfg.fade.cc {
+        if p == PluginPart.bass || p == PluginPart.pad { setPluginFade(p, Int(d2)) }
+      } else {
+        plugFeed.post(part: p, status: 0xB0, d1: d1, d2: d2, at: time)
+      }
+    }
+    return false
+  }
+
+  /// Every note a plugin is holding ends now.
+  private func silencePlugins(soft: Bool) {
+    for key in plugSounding { plugFeed.post(part: key >> 8, status: 0x80, d1: UInt8(key & 0x7F), d2: 0, at: 0) }
+    plugSounding.removeAll()
+    synthHeld.removeAll()
+    for p in 0..<PluginPart.count where plugReady[p] {
+      plugFeed.post(part: p, status: 0xB0, d1: 123, d2: 0, at: 0)
+      if !soft { plugFeed.post(part: p, status: 0xE0, d1: 0, d2: 0x40, at: 0) }
+    }
   }
 
   /// A drum fill at the next opportunity: the last beats of this bar, or of the next one.
@@ -1802,8 +1959,8 @@ final class MidiBedEngine {
         }
         let v = UInt8(max(1, min(127, Int(kv))))
         let t0 = start + Double(k) * sub
-        pending.append(Pending(time: t0, status: 0x90 | ch, d1: nb, d2: v))
-        pending.append(Pending(time: t0 + min(0.09, sub * 0.8), status: 0x80 | ch, d1: nb, d2: 0))
+        pending.append(Pending(time: t0, status: 0x90 | ch, d1: nb, d2: v, part: PluginPart.drums))
+        pending.append(Pending(time: t0 + min(0.09, sub * 0.8), status: 0x80 | ch, d1: nb, d2: 0, part: PluginPart.drums))
       }
     }
   }
@@ -1891,8 +2048,8 @@ final class MidiBedEngine {
       let ch = UInt8(max(0, min(15, line.channel)))
       let nb = UInt8(note)
       guard levelFrac > 0 else { continue }
-      pending.append(Pending(time: start, status: 0x90 | ch, d1: nb, d2: UInt8(max(1, min(127, Int(vel)))), gain: external ? 1 : Float(levelFrac)))
-      pending.append(Pending(time: start + length, status: 0x80 | ch, d1: nb, d2: 0))
+      pending.append(Pending(time: start, status: 0x90 | ch, d1: nb, d2: UInt8(max(1, min(127, Int(vel)))), gain: external ? 1 : Float(levelFrac), part: PluginPart.weave1 + li))
+      pending.append(Pending(time: start + length, status: 0x80 | ch, d1: nb, d2: 0, part: PluginPart.weave1 + li))
     }
   }
 
@@ -2028,8 +2185,8 @@ final class MidiBedEngine {
     for (i, n) in notes.enumerated() {
       let note = UInt8(max(0, min(127, n)))
       let at = start + Double(i) * strum
-      pending.append(Pending(time: at, status: 0x90 | ch, d1: note, d2: v))
-      pending.append(Pending(time: at + length, status: 0x80 | ch, d1: note, d2: 0))
+      pending.append(Pending(time: at, status: 0x90 | ch, d1: note, d2: v, part: PluginPart.keys))
+      pending.append(Pending(time: at + length, status: 0x80 | ch, d1: note, d2: 0, part: PluginPart.keys))
     }
   }
 
@@ -2119,8 +2276,8 @@ final class MidiBedEngine {
     let v = UInt8(max(1, min(127, Int(vel))))
     let length = max(0.03, Double(gapSteps) * stepDur * max(0.1, min(1, r.lengthPct / 100)) - 0.003)
     for n in notes {
-      pending.append(Pending(time: time, status: 0x90 | ch, d1: UInt8(n), d2: v))
-      pending.append(Pending(time: time + length, status: 0x80 | ch, d1: UInt8(n), d2: 0))
+      pending.append(Pending(time: time, status: 0x90 | ch, d1: UInt8(n), d2: v, part: PluginPart.bass))
+      pending.append(Pending(time: time + length, status: 0x80 | ch, d1: UInt8(n), d2: 0, part: PluginPart.bass))
     }
   }
 
@@ -2134,8 +2291,8 @@ final class MidiBedEngine {
     if plan.finalHit, let k = cfg.drums.first(where: { $0.role == "kick" && $0.enabled }) {
       let ch = UInt8(max(0, min(15, k.channel)))
       let note = UInt8(max(0, min(127, k.note)))
-      pending.append(Pending(time: time, status: 0x90 | ch, d1: note, d2: 124))
-      pending.append(Pending(time: time + 0.25, status: 0x80 | ch, d1: note, d2: 0))
+      pending.append(Pending(time: time, status: 0x90 | ch, d1: note, d2: 124, part: PluginPart.drums))
+      pending.append(Pending(time: time + 0.25, status: 0x80 | ch, d1: note, d2: 0, part: PluginPart.drums))
     }
     if plan.noise, let g = plan.sample, g >= 0, let pick = synth.pickTransitionSample(group: g) {
       // a recorded swell on the last downbeat: a build-up cannot start before the end, so it plays from its loudest part
@@ -2169,8 +2326,8 @@ final class MidiBedEngine {
           let v = UInt8(max(1, min(127, cfg.drone.velocity)))
           for n in list[chordIndex % list.count] {
             let note = UInt8(max(0, min(127, n)))
-            pending.append(Pending(time: time, status: 0x90 | ch, d1: note, d2: v))
-            pending.append(Pending(time: releaseAt, status: 0x80 | ch, d1: note, d2: 0))
+            pending.append(Pending(time: time, status: 0x90 | ch, d1: note, d2: v, part: PluginPart.bass))
+            pending.append(Pending(time: releaseAt, status: 0x80 | ch, d1: note, d2: 0, part: PluginPart.bass))
           }
         }
       }
@@ -2179,13 +2336,15 @@ final class MidiBedEngine {
         let v = UInt8(max(1, min(127, k.velocity)))
         for n in k.chords[chordIndex % k.chords.count] {
           let note = UInt8(max(0, min(127, n)))
-          pending.append(Pending(time: time, status: 0x90 | ch, d1: note, d2: v))
-          pending.append(Pending(time: time + min(holdSecs, 4.0), status: 0x80 | ch, d1: note, d2: 0))
+          pending.append(Pending(time: time, status: 0x90 | ch, d1: note, d2: v, part: PluginPart.keys))
+          pending.append(Pending(time: time + min(holdSecs, 4.0), status: 0x80 | ch, d1: note, d2: 0, part: PluginPart.keys))
         }
       }
     }
-    for h in heldDrone + heldPad {
-      pending.append(Pending(time: releaseAt, status: 0x80 | UInt8(h.channel), d1: UInt8(h.note), d2: 0))
+    for (part, held) in [(PluginPart.bass, heldDrone), (PluginPart.pad, heldPad)] {
+      for h in held {
+        pending.append(Pending(time: releaseAt, status: 0x80 | UInt8(h.channel), d1: UInt8(h.note), d2: 0, part: part))
+      }
     }
     heldDrone = []
     heldPad = []
@@ -2586,8 +2745,8 @@ final class MidiBedEngine {
       let v = f.palette[voice]
       let ch = UInt8(max(0, min(15, v.channel)))
       let note = UInt8(max(0, min(127, v.note)))
-      pending.append(Pending(time: when, status: 0x90 | ch, d1: note, d2: UInt8(max(1, min(127, velocity)))))
-      pending.append(Pending(time: when + 0.09, status: 0x80 | ch, d1: note, d2: 0))
+      pending.append(Pending(time: when, status: 0x90 | ch, d1: note, d2: UInt8(max(1, min(127, velocity))), part: PluginPart.drums))
+      pending.append(Pending(time: when + 0.09, status: 0x80 | ch, d1: note, d2: 0, part: PluginPart.drums))
     }
     for (i, s) in slots.enumerated() {
       let p = slots.count > 1 ? Double(i) / Double(slots.count - 1) : 1
@@ -3158,14 +3317,14 @@ final class MidiBedEngine {
           if packed != lastPB {
             // the first one goes just before the note so it starts already bent
             let when = t == 0 ? start - 0.003 : start + t
-            pending.append(Pending(time: when, status: 0xE0 | ch, d1: lsb, d2: msb))
+            pending.append(Pending(time: when, status: 0xE0 | ch, d1: lsb, d2: msb, part: PluginPart.dancer))
             lastPB = packed
           }
           if d.vibratoMode == 1, vibrato > 0 {
             let ramp = t > d.vibratoDelay ? min(1, (t - d.vibratoDelay) / 0.2) : 0
             let m = Int((min(1, vibrato / 100) * 127 * ramp).rounded())
             if m != lastMod {
-              pending.append(Pending(time: start + t, status: 0xB0 | ch, d1: 1, d2: UInt8(m)))
+              pending.append(Pending(time: start + t, status: 0xB0 | ch, d1: 1, d2: UInt8(m), part: PluginPart.dancer))
               lastMod = m
             }
           }
@@ -3175,12 +3334,12 @@ final class MidiBedEngine {
         let nextStarts = i + 1 < events.count ? time + Double(max(0, events[i + 1][0])) * stepDur : Double.infinity
         if nextStarts - off > 0.15 {
           let (lsb, msb) = pb(0)
-          pending.append(Pending(time: off + 0.03, status: 0xE0 | ch, d1: lsb, d2: msb))
-          if d.vibratoMode == 1 { pending.append(Pending(time: off + 0.03, status: 0xB0 | ch, d1: 1, d2: 0)) }
+          pending.append(Pending(time: off + 0.03, status: 0xE0 | ch, d1: lsb, d2: msb, part: PluginPart.dancer))
+          if d.vibratoMode == 1 { pending.append(Pending(time: off + 0.03, status: 0xB0 | ch, d1: 1, d2: 0, part: PluginPart.dancer)) }
         }
       }
-      pending.append(Pending(time: start, status: 0x90 | ch, d1: note, d2: vel))
-      pending.append(Pending(time: off, status: 0x80 | ch, d1: note, d2: 0))
+      pending.append(Pending(time: start, status: 0x90 | ch, d1: note, d2: vel, part: PluginPart.dancer))
+      pending.append(Pending(time: off, status: 0x80 | ch, d1: note, d2: 0, part: PluginPart.dancer))
     }
   }
 
@@ -3407,16 +3566,16 @@ final class MidiBedEngine {
     if startingFromSilence { sendChannelLevel(ch, force: true) }
 
     for held in toRelease {
-      emit(0x80 | UInt8(held.channel), UInt8(held.note), 0)
+      emit(0x80 | UInt8(held.channel), UInt8(held.note), 0, part: PluginPart.bass)
     }
     for note in toStart {
-      emit(0x90 | UInt8(note.channel), UInt8(note.note), vel)
+      emit(0x90 | UInt8(note.channel), UInt8(note.note), vel, part: PluginPart.bass)
     }
   }
 
   private func releaseDrone() {
     for held in heldDrone {
-      emit(0x80 | UInt8(held.channel), UInt8(held.note), 0)
+      emit(0x80 | UInt8(held.channel), UInt8(held.note), 0, part: PluginPart.bass)
     }
     heldDrone = []
   }
@@ -3495,7 +3654,7 @@ final class MidiBedEngine {
     }
 
     for h in toRelease {
-      pending.append(Pending(time: time, status: 0x80 | UInt8(h.channel), d1: UInt8(h.note), d2: 0))
+      pending.append(Pending(time: time, status: 0x80 | UInt8(h.channel), d1: UInt8(h.note), d2: 0, part: PluginPart.pad))
     }
     let strum = max(0, pad.strumMs) / 1000
     for (i, n) in toStart.enumerated() {
@@ -3505,7 +3664,7 @@ final class MidiBedEngine {
       }
       let v = UInt8(max(1, min(127, Int(vel))))
       // +3 ms keeps a retriggered note's off ahead of its on.
-      pending.append(Pending(time: time + 0.003 + Double(i) * strum, status: 0x90 | UInt8(n.channel), d1: UInt8(n.note), d2: v))
+      pending.append(Pending(time: time + 0.003 + Double(i) * strum, status: 0x90 | UInt8(n.channel), d1: UInt8(n.note), d2: v, part: PluginPart.pad))
     }
   }
 
@@ -3515,7 +3674,7 @@ final class MidiBedEngine {
       (p.status & 0xF0) == 0x90 && heldPad.contains { UInt8($0.channel) == (p.status & 0x0F) && UInt8($0.note) == p.d1 }
     }
     for held in heldPad {
-      emit(0x80 | UInt8(held.channel), UInt8(held.note), 0)
+      emit(0x80 | UInt8(held.channel), UInt8(held.note), 0, part: PluginPart.pad)
     }
     heldPad = []
   }
@@ -3620,7 +3779,7 @@ final class MidiBedEngine {
     pending = later
     // Time order, and events with the same time keep the order they were made in (note-off before note-on).
     let order = due.indices.sorted { due[$0].time < due[$1].time || (due[$0].time == due[$1].time && $0 < $1) }
-    for k in order { emit(due[k].status, due[k].d1, due[k].d2, port: due[k].port, at: due[k].time, gain: due[k].gain) }
+    for k in order { emit(due[k].status, due[k].d1, due[k].d2, port: due[k].port, at: due[k].time, gain: due[k].gain, part: due[k].part) }
   }
 
   /// Send the held MIDI whose time has come.
@@ -3647,6 +3806,7 @@ final class MidiBedEngine {
       synth.post(status: 0x80 | ch, d1: note, d2: 0)
     }
     sounding.removeAll()
+    silencePlugins(soft: soft)
     allNotesOff()
     if midi, !soft {
       for ch in 0..<16 { sendMIDI(0xB0 | UInt8(ch), 120, 0, to: [0, 1, 2, 3, 4, 5, 6]) }
@@ -3668,7 +3828,7 @@ final class MidiBedEngine {
   /// Send one message. `when` is the engine-clock time it was meant for (a note's own time); without it, now. With
   /// tight timing the message is heard (and sent as MIDI) a short fixed lead after that time: the built-in sound
   /// then plays it on its exact sample, and the MIDI is held back by the same lead so everything stays in step.
-  private func emit(_ status: UInt8, _ d1: UInt8, _ d2: UInt8, port: Int = 0, at when: Double? = nil, gain: Float = 1) {
+  private func emit(_ status: UInt8, _ d1: UInt8, _ d2: UInt8, port: Int = 0, at when: Double? = nil, gain: Float = 1, part: Int = -1) {
     if recState == 2 && port != 1 && status < 0xF0 {
       recorder.add(time: when ?? eventTime ?? ProcessInfo.processInfo.systemUptime, status: status, d1: d1, d2: d2)
     }
@@ -3714,6 +3874,7 @@ final class MidiBedEngine {
     if (config?.midiOut ?? true) && (allowMIDI || release) { deliver(targets) }
     // Loop messages are for the loops app, not the built-in sound.
     if port == 1 { return }
+    if sendToPlugins(status, d1, d2, part: part, at: playAt, gain: gain) { return }
     let synthTime = tight ? playAt : 0
     if (config?.synthOut ?? true) && (channelSynth[ch] || release) { synth.post(status: status, d1: d1, d2: d2, at: synthTime, gain: gain) }
     // Note-offs and all-notes-off must always reach the synth even if the

@@ -18,8 +18,19 @@ export function shareUrl(uriOrPath: string): string {
 }
 
 /** The text to save. */
-export function backupText(state: BedState, savedAt = new Date()): string {
-  return JSON.stringify({ app: 'MidiBed', backup: 1, savedAt: savedAt.toISOString(), state }, null, 1);
+export function backupText(state: BedState, savedAt = new Date(), pluginSounds: Record<string, string> = {}): string {
+  return JSON.stringify({ app: 'MidiBed', backup: 1, savedAt: savedAt.toISOString(), state, pluginSounds }, null, 1);
+}
+
+/** The plugin sounds inside a backup (none in backups made before plugins). */
+export function backupPluginSounds(text: string): Record<string, string> {
+  try {
+    const raw = JSON.parse(text)?.pluginSounds;
+    if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return {};
+    return Object.fromEntries(Object.entries(raw).filter((e): e is [string, string] => typeof e[1] === 'string'));
+  } catch {
+    return {};
+  }
 }
 
 /**

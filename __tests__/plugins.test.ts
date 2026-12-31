@@ -1,0 +1,85 @@
+import { defaultState, migrateState, newJourney, switchJourney } from '../src/config';
+import { backupPluginSounds, backupText, parseBackup } from '../src/backup';
+import {
+  PLUGIN_PARTS, choosePlugin, drumNoteMap, editPlugin, parsePlugins, pluginDrumNote, pluginLevels, pluginsJson, setPluginDrumNote, soundIdsIn,
+} from '../src/plugins';
+
+const piano = { type: 1635085685, kind: 1, maker: 2, name: 'Piano', makerName: 'Me' };
+const kit = { type: 1635085685, kind: 3, maker: 4, name: 'Kit', makerName: 'Me' };
+declare const process: { cwd(): string };
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const swift = (f: string): string => require('fs').readFileSync(`${process.cwd()}/modules/midibed-engine/ios/${f}`, 'utf8');
+
+test('the parts are numbered as the native side numbers them', () => {
+  const line = swift('PluginRack.swift').match(/static let bass = .*/)![0];
+  const nums = [...line.matchAll(/(\w+) = (\d+)/g)].map((m) => [m[1], Number(m[2])]);
+  expect(nums).toEqual(PLUGIN_PARTS.map((p, i) => [p, i]));
+});
+
+test('every note a part queues natively names its part', () => {
+  const s = swift('MidiBedEngine.swift');
+  const notes = s.split(/\r?\n/).filter((l) => /pending\.append\(Pending\(/.test(l) && /status: 0x[89E]0/.test(l));
+  expect(notes.length).toBeGreaterThan(20);
+  expect(notes.filter((l) => !/part: /.test(l))).toEqual([]);
+});
+
+test('a plugin, its sound and its volume belong to the journey', () => {
+  let s = choosePlugin(defaultState, 'keys', piano);
+  s = editPlugin(s, 'keys', { soundId: 'abc', level: 50 });
+  s = newJourney(s);
+  expect(parsePlugins(s.plugins).keys?.soundId).toBe('abc'); // a new journey starts with the same sounds
+  s = choosePlugin(s, 'keys', null);
+  expect(parsePlugins(s.plugins)).toEqual({});
+  s = switchJourney(s, 0);
+  expect(parsePlugins(s.plugins).keys).toEqual({ ...piano, soundId: 'abc', level: 50 });
+  expect(soundIdsIn(s)).toEqual(['abc']);
+});
+
+test('settings from before plugins load with none, and rubbish is ignored', () => {
+  const { plugins, pluginDrumNotes, ...rest } = defaultState as unknown as Record<string, unknown>;
+  const old = { ...rest, journeys: defaultState.journeys.map(({ plugins: _p, ...j }) => j) };
+  const s = migrateState(old);
+  expect(parsePlugins(s.plugins)).toEqual({});
+  expect(s.journeys[0].plugins).toBe('{}');
+  expect(parsePlugins('nonsense')).toEqual({});
+  expect(parsePlugins('{"bass":{"type":"x"}}')).toEqual({});
+  expect(editPlugin(s, 'bass', { level: 3 })).toBe(s);
+});
+
+test('a drum plugin starts from the standard notes, and changes are remembered for it alone', () => {
+  let s = choosePlugin(defaultState, 'drums', kit);
+  expect(drumNoteMap(defaultState)).toEqual([]);
+  const to = (name: string) => pluginDrumNote(s, kit, name);
+  expect(['Kick', 'Snare', 'Hat', 'Open hat', 'Shaker', 'Tambourine', 'Low tom', 'Mid tom', 'High tom'].map(to)).toEqual([36, 38, 42, 46, 82, 54, 45, 47, 50]);
+  expect(s.drums.every((d) => d.name in { Kick: 1, Snare: 1, Hat: 1, Shaker: 1, Tambourine: 1, 'Low tom': 1, 'Mid tom': 1, 'High tom': 1 })).toBe(true);
+  // His own snare note for other apps stays as it is.
+  s = { ...s, drums: s.drums.map((d) => (d.name === 'Snare' ? { ...d, note: 39 } : d)) };
+  expect(drumNoteMap(s)).toContainEqual({ channel: s.drums[1].channel, from: 39, to: 38 });
+  s = setPluginDrumNote(s, kit, 'Snare', 60);
+  expect(drumNoteMap(s)).toContainEqual({ channel: s.drums[1].channel, from: 39, to: 60 });
+  expect(s.drums[1].note).toBe(39);
+  expect(pluginDrumNote(s, piano, 'Snare')).toBe(38);
+});
+
+test('the engine gets the sounds that are there, and a plain start for one that is not', () => {
+  let s = editPlugin(choosePlugin(defaultState, 'pad', piano), 'pad', { soundId: 'abc' });
+  expect(JSON.parse(pluginsJson(s, { abc: 'data' })).plugins).toEqual([
+    { part: 1, type: piano.type, kind: 1, maker: 2, name: 'Piano', soundId: 'abc', sound: 'data' },
+  ]);
+  expect(JSON.parse(pluginsJson(s, {})).plugins[0].soundId).toBe('');
+  s = { ...editPlugin(s, 'pad', { level: 50 }), mixer: { ...s.mixer, pad: 50 } };
+  expect(pluginLevels(s)[1]).toBeCloseTo(0.25);
+});
+
+test('a backup carries the plugin sounds', () => {
+  const s = editPlugin(choosePlugin(defaultState, 'bass', piano), 'bass', { soundId: 'abc' });
+  const text = backupText(s, new Date(0), { abc: 'data' });
+  expect(backupPluginSounds(text)).toEqual({ abc: 'data' });
+  expect(parsePlugins(parseBackup(text)!.plugins).bass?.soundId).toBe('abc');
+  expect(backupPluginSounds('{"app":"MidiBed"}')).toEqual({});
+});
+
+test('the app asks for the permission that shows other makers\' plugins', () => {
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  expect(require('../app.config.js').expo.ios.entitlements).toEqual({ 'inter-app-audio': true });
+});

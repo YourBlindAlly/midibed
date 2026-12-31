@@ -314,7 +314,7 @@ describe('tight, even timing', () => {
   it('the engine times every event, holds MIDI back by the same lead, and clears both on stop and panic', () => {
     const e = swift('MidiBedEngine.swift');
     expect(e).toContain('private func drainDelayedMIDI(');
-    expect(e).toContain('emit(due[k].status, due[k].d1, due[k].d2, port: due[k].port, at: due[k].time, gain: due[k].gain)');
+    expect(e).toContain('emit(due[k].status, due[k].d1, due[k].d2, port: due[k].port, at: due[k].time, gain: due[k].gain, part: due[k].part)');
     expect(e).toContain('self.delayedMIDI.removeAll()');
     expect(e).toContain('self.synth.flush()');
     expect(e).toContain('synth.loops.start(lane: p.lane, seconds: p.seconds, repeats: p.repeats, at: at, fadeIn: p.fadeIn, swapTo: p.swapPath)');

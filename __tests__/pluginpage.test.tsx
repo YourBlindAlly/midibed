@@ -1,0 +1,75 @@
+jest.mock('../src/engine', () => ({
+  engine: {
+    pluginInfo: jest.fn(async () => ({
+      part: 2, state: 'ready', name: 'Piano', presetCount: 3, preset: 'Soft, 1 of 3', controlCount: 25,
+      controls: [{ id: '7', name: 'Cutoff', value: '200 hertz' }],
+    })),
+    stepPluginPreset: jest.fn(async () => 'Bright, 2 of 3'),
+    stepPluginControl: jest.fn(async () => '220 hertz'),
+    restartPlugin: jest.fn(),
+    rememberFocus: jest.fn(),
+    refreshAccessibility: jest.fn(),
+  },
+}));
+
+import React from 'react';
+import { PluginPage } from '../src/PluginPage';
+import { SectionUiContext } from '../src/controls';
+import { engine } from '../src/engine';
+
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const renderer = require('react-test-renderer');
+const { act } = renderer;
+
+const piano = { type: 1, kind: 2, maker: 3, name: 'Piano', makerName: 'Me' };
+const flute = { type: 1, kind: 9, maker: 3, name: 'Flute', makerName: 'Me' };
+
+function draw(props: Partial<React.ComponentProps<typeof PluginPage>>) {
+  const all = {
+    part: 'keys' as const, slot: undefined, news: undefined, choices: [flute, piano], onLook: jest.fn(), onChoose: jest.fn(), onLevel: jest.fn(),
+    onSoundChanged: jest.fn(), onTest: jest.fn(), ...props,
+  };
+  const ui = { ui: { mode: 'expanded' as const, open: [], closed: [] } as never, toggle: () => {} };
+  return { all, node: <SectionUiContext.Provider value={ui}><PluginPage {...all} /></SectionUiContext.Provider> };
+}
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const find = (r: any, label: string) => r.root.findAll((n: any) => n.props.accessibilityLabel === label && n.props.accessible !== false)[0];
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const flick = (r: any, label: string) => act(async () => find(r, label).props.onAccessibilityAction({ nativeEvent: { actionName: 'increment' } }));
+
+test('with no plugin it says the built-in sound plays, and choosing needs a press', async () => {
+  const { all, node } = draw({});
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  let r: any;
+  await act(async () => { r = renderer.create(node); });
+  expect(find(r, 'Keys plugin').props.accessibilityValue.text).toContain('built-in sound');
+  await flick(r, 'Plugin to choose');
+  expect(all.onChoose).not.toHaveBeenCalled();
+  await act(async () => find(r, 'Use Piano for Keys').props.onPress());
+  expect(all.onChoose).toHaveBeenCalledWith(piano);
+});
+
+test('presets and controls speak what the plugin answers, and ask for a save', async () => {
+  const slot = { ...piano, soundId: '', level: 80 };
+  const { all, node } = draw({ slot, news: { part: 2, state: 'ready', name: 'Piano' } });
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  let r: any;
+  await act(async () => { r = renderer.create(node); });
+  expect(find(r, 'Piano preset').props.accessibilityValue.text).toBe('Soft, 1 of 3');
+  expect(find(r, 'Controls shown').props.accessibilityValue.text).toBe('1 to 20 of 25');
+  await flick(r, 'Cutoff');
+  expect(engine.stepPluginControl).toHaveBeenCalledWith(2, '7', 1);
+  expect(find(r, 'Cutoff').props.accessibilityValue.text).toBe('220 hertz');
+  await flick(r, 'Piano preset');
+  expect(find(r, 'Piano preset').props.accessibilityValue.text).toBe('Bright, 2 of 3');
+  expect(all.onSoundChanged).toHaveBeenCalledTimes(2);
+});
+
+test('trouble is explained', async () => {
+  const { node } = draw({ slot: { ...piano, soundId: '', level: 80 }, news: { part: 2, state: 'trouble', name: 'Piano', message: 'Piano stopped working.' } });
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  let r: any;
+  await act(async () => { r = renderer.create(node); });
+  expect(find(r, 'Keys plugin').props.accessibilityValue.text).toBe('Piano stopped working.');
+  expect(find(r, 'Restart the plugin')).toBeTruthy();
+});

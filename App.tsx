@@ -80,7 +80,7 @@ import { LAYER_NAMES, Layer, SHORTCUT_HELP, ShortcutAction, actionForKey } from 
 import { createPedal } from './src/pedal';
 import { GrooveMemory, THIN_NAMES, allGrooves, applyGroove, captureGroove, isUserGroove, rememberGroove, restoreGroove } from './src/grooves';
 import { GROOVE_FILE_NAME, grooveFileText, loadGrooveFile, removeGroove, saveGroove, syncUserLibrary } from './src/grooveFile';
-import { BACKUP_FILE_NAME, backupText, keepFoundLoops, parseBackup, shareUrl } from './src/backup';
+import { BACKUP_FILE_NAME, backupPluginSounds, backupText, keepFoundLoops, parseBackup, shareUrl } from './src/backup';
 import { MIDI_ACTIONS, assignTrigger, clearTrigger, describeMidi, describeTrigger, idForMidi, isToggleAction, parseDoubleMap, parseHoldMap, parseMidiMap, setDouble, setHold, triggerKey } from './src/midicontrol';
 import { levelText, mixerMessages, synthLevelMessages } from './src/mixer';
 import { COLOR_NAMES, MAX_CHORDS, MODE_NAMES, PRESETS, STYLE_NAMES, chordLabel, presetsForMode } from './src/chords';
@@ -89,7 +89,7 @@ import { ActionButton, HelpContext, Note, Section, SectionUiContext, Stepper, To
 import { describePattern, patternText } from './src/euclid';
 import { RHYTHMS, rhythmDescribe, rhythmText } from './src/rhythms';
 import { STEP_STATE_NAMES, StepState, addUserRhythm, countOf, describeText, patternSteps, patternString, rotatedText, stepName, stepStateAt, withStep } from './src/stepedit';
-import { engine, hasNativeEngine, onBeat, onEnded, onChordHold, onEnding, onMidiDevice, onMidiIn, onMotion, onRecording, onScene, testSweep } from './src/engine';
+import { engine, hasNativeEngine, onBeat, onEnded, onChordHold, onEnding, onMidiDevice, onMidiIn, onMotion, onPlugin, onRecording, onScene, testSweep } from './src/engine';
 import {
   CONTOUR_NAMES,
   DANCER_MODE_NAMES,
@@ -153,6 +153,9 @@ import {
   recurringSpacing,
 } from './src/transitions';
 import { Pager } from './src/Pager';
+import { PluginPage } from './src/PluginPage';
+import { PLUGIN_PARTS, PluginChoice, PluginNews, PluginPart, PluginSlot, choosePlugin, drumNoteMap, editPlugin, parsePlugins, pluginDrumNote, pluginLevels, pluginsJson, setPluginDrumNote, soundIdsIn } from './src/plugins';
+import { loadPluginSounds, savePluginSound, tidyPluginSounds } from './src/pluginsounds';
 import { TABS, TabBar, TabId, neighborTab, tabAnnouncement, tabIndex } from './src/tabs';
 
 const KEEP_AWAKE_TAG = 'midibed-playing';
@@ -232,6 +235,7 @@ export default function App() {
     loadState().then((r) => {
       setState(r.state);
       setReady(true);
+      void tidyPluginSounds();
       if (r.status === 'ok') {
         // VoiceOver often starts in the status bar, where the two-finger double tap cannot reach the app.
         focusSoon(playRef);
@@ -350,17 +354,18 @@ export default function App() {
   // Back up and restore all the settings as a file (Setup > Back up and restore my settings).
   const [backupNote, setBackupNote] = useState('');
   const [backupPath, setBackupPath] = useState<string | null>(null);
-  const backUpSettings = () => {
+  const backUpSettings = async () => {
     if (!fsApi) {
       setBackupNote('Backing up works in the app on the phone.');
       return;
     }
     try {
+      const pluginSounds = await loadPluginSounds(soundIdsIn(latest.current));
       const dir = new fsApi.Directory(fsApi.Paths.document, 'backup');
       dir.create({ intermediates: true, idempotent: true });
       const file = new fsApi.File(dir, BACKUP_FILE_NAME);
       file.create({ overwrite: true });
-      file.write(backupText(latest.current));
+      file.write(backupText(latest.current, new Date(), pluginSounds));
       setBackupPath(file.uri);
       setBackupNote(`Backed up. The file is called ${BACKUP_FILE_NAME}, in the backup folder of the MidiBed folder in the Files app.`);
       announceLater('Settings backed up', 100);
@@ -377,7 +382,8 @@ export default function App() {
     try {
       const picked = await fsApi.File.pickFileAsync({ mimeTypes: ['application/json', 'text/plain', '*/*'] });
       if (picked.canceled || !picked.result) return;
-      const parsed = parseBackup(await picked.result.text());
+      const text = await picked.result.text();
+      const parsed = parseBackup(text);
       if (!parsed) {
         setBackupNote('That file is not a MidiBed backup.');
         announceLater('That file is not a MidiBed backup', 100);
@@ -385,6 +391,7 @@ export default function App() {
       }
       const loopsDir = new fsApi.Directory(fsApi.Paths.document, 'loops');
       const found = keepFoundLoops(parsed, (f: string) => new fsApi.File(loopsDir, f).exists);
+      for (const [id, data] of Object.entries(backupPluginSounds(text))) await savePluginSound(id, data);
       setState(found.state);
       setBackupNote(
         found.before === 0
@@ -669,6 +676,8 @@ export default function App() {
             <Note>No line plays on another app yet. Set a line's "plays on" to Another app to choose sounds for it here.</Note>
           )}
         </Section>
+        {renderPlugin('weave1')}
+        {renderPlugin('weave2')}
         <Section title="MidiWeave: FM voice sound">
           <Note>
             The standalone FM voice: a plucked or bell-like sound of its own, for a line to play on. It is MidiBed's own sound, on its own MIDI channel, and shares its effects with MidiDancer's part.
@@ -1251,6 +1260,130 @@ export default function App() {
     if (!ready) return;
     engine.setOutputMode(state.outputMode);
   }, [state.outputMode, ready]);
+
+  // Plugins on the parts. The engine gets them again whenever the choice, a saved sound or a drum's note changes; while a
+  // journey switch waits for its bar line, it only gets the new ones ready.
+  const pluginSet = parsePlugins(state.plugins);
+  const [pluginChoices, setPluginChoices] = useState<PluginChoice[] | null>([]);
+  const [pluginNews, setPluginNews] = useState<Record<number, PluginNews>>({});
+  const pluginChosenAt = useRef(0);
+  const lookForPlugins = () => {
+    setPluginChoices(null);
+    engine
+      .findPlugins()
+      .then(setPluginChoices)
+      .catch(() => setPluginChoices([]));
+  };
+  useEffect(() => {
+    return onPlugin((e) => {
+      refreshSoon(true);
+      setPluginNews((all) => ({ ...all, [e.part]: e }));
+      if (e.state === 'trouble' && e.message) announceLater(e.message, 100);
+      else if (e.state === 'ready' && Date.now() - pluginChosenAt.current < 30000) {
+        pluginChosenAt.current = 0;
+        announceLater(`${e.name} is ready`, 100);
+      }
+    });
+  }, []);
+  // Only looked at once somebody opens the Parts tab: looking can be slow.
+  const lookedForPlugins = useRef(false);
+  useEffect(() => {
+    if (tab !== 'parts' || lookedForPlugins.current) return;
+    lookedForPlugins.current = true;
+    lookForPlugins();
+  }, [tab]);
+  const pluginKey = JSON.stringify([PLUGIN_PARTS.map((p) => pluginSet[p] && { ...pluginSet[p], level: 0 }), drumNoteMap(state)]);
+  const pluginRun = useRef(0);
+  useEffect(() => {
+    if (!ready) return;
+    const run = ++pluginRun.current;
+    const s = latest.current;
+    const ids = Object.values(parsePlugins(s.plugins)).flatMap((p) => (p?.soundId ? [p.soundId] : []));
+    loadPluginSounds(ids).then((sounds) => {
+      if (run === pluginRun.current) engine.setPlugins(pluginsJson(s, sounds));
+    });
+  }, [pluginKey, ready]);
+  const pluginLevelKey = JSON.stringify(pluginLevels(state));
+  useEffect(() => {
+    if (!ready) return;
+    (JSON.parse(pluginLevelKey) as number[]).forEach((v, i) => engine.setPluginLevel(i, v));
+  }, [pluginLevelKey, ready]);
+  // A plugin's sound is saved a moment after the last change to it, into the journey it was changed in.
+  const soundTimers = useRef<Record<string, ReturnType<typeof setTimeout>>>({});
+  const savePluginSoundSoon = (p: PluginPart) => {
+    const journey = latest.current.activeJourney;
+    if (soundTimers.current[p]) clearTimeout(soundTimers.current[p]);
+    soundTimers.current[p] = setTimeout(async () => {
+      const sound = await engine.takePluginSound(PLUGIN_PARTS.indexOf(p)).catch(() => null);
+      if (!sound) return;
+      await savePluginSound(sound.id, sound.data);
+      setState((s) => (s.activeJourney === journey ? editPlugin(s, p, { soundId: sound.id }) : s));
+    }, 700);
+  };
+  const pluginTest = (p: PluginPart) => {
+    const n = PLUGIN_PARTS.indexOf(p);
+    const s = latest.current;
+    if (p === 'bass') engine.sendNote(s.drone.channel, keyRoot(s), s.drone.velocity, 1500, n);
+    else if (p === 'pad') padChords(s)[0]?.forEach((note) => engine.sendNote(s.pad.channel, note, s.pad.velocity, 1500, n));
+    else if (p === 'keys') keysChords(s)[0]?.forEach((note) => engine.sendNote(s.keys.channel, note, s.keys.velocity, 1500, n));
+    else if (p === 'dancer') engine.sendNote(s.dancer.channel, s.dancer.register, s.dancer.velocity, 1000, n);
+    else if (p === 'drums') engine.sendNote(s.drums[0].channel, s.drums[0].note, s.drums[0].velocity, 200, n);
+    else {
+      const i = p === 'weave1' ? 0 : 1;
+      engine.sendNote(weaveLineChannel(s, i), s.weave.register, s.weave.lines[i].velocity, 1000, n);
+    }
+  };
+  const renderPlugin = (p: PluginPart) => (
+    <PluginPage
+      key={p}
+      part={p}
+      slot={pluginSet[p]}
+      news={pluginNews[PLUGIN_PARTS.indexOf(p)]}
+      choices={pluginChoices}
+      onLook={lookForPlugins}
+      onChoose={(choice) => {
+        pluginChosenAt.current = choice ? Date.now() : 0;
+        if (soundTimers.current[p]) clearTimeout(soundTimers.current[p]);
+        setState((s) => choosePlugin(s, p, choice));
+        announceLater(choice ? `Loading ${choice.name}` : 'Built-in sound', 100);
+      }}
+      onLevel={(level) => setState((s) => editPlugin(s, p, { level }))}
+      onSoundChanged={() => savePluginSoundSoon(p)}
+      onTest={() => pluginTest(p)}
+    >
+      {p === 'drums' && pluginSet.drums ? renderPluginDrumNotes(pluginSet.drums) : null}
+    </PluginPage>
+  );
+  // Which note the drum plugin plays for each of MidiBed's drums. Changing one plays it, so the right sound is found by ear.
+  const renderPluginDrumNotes = (plugin: PluginSlot) => {
+    const rows = state.drums.flatMap((d) => {
+      const row = { name: d.name, channel: d.channel, sent: d.note, velocity: d.velocity };
+      return d.name === 'Hat' ? [row, { ...row, name: 'Open hat', sent: d.openNote ?? 46 }] : [row];
+    });
+    const hit = (row: (typeof rows)[number]) => engine.sendNote(row.channel, row.sent, Math.max(80, row.velocity), 200, PLUGIN_PARTS.indexOf('drums'));
+    return (
+      <Section inner title={`${plugin.name}: drum notes`}>
+        <Note>These start as the standard MIDI drum notes. Changing one plays it. They are remembered for this plugin only: the built-in drums and other apps keep their own notes.</Note>
+        {rows.map((row) => (
+          <React.Fragment key={row.name}>
+            <Stepper
+              label={`${row.name} note`}
+              value={pluginDrumNote(state, plugin, row.name)}
+              min={0}
+              max={127}
+              bigStep={12}
+              format={drumNoteLabel}
+              onChange={(v) => {
+                setState((s) => setPluginDrumNote(s, plugin, row.name, v));
+                setTimeout(() => hit(row), 250);
+              }}
+            />
+            <ActionButton label={`Play ${row.name}`} onPress={() => hit(row)} />
+          </React.Fragment>
+        ))}
+      </Section>
+    );
+  };
 
   // Mixer: send every part's level as a volume control (only when 'Send levels' is on).
   const sendMixerLevels = () => {
@@ -3138,7 +3271,7 @@ export default function App() {
                 hint="MIDI note sent. With the General MIDI profile this steps between named drums only."
               />
               <Stepper label={`${d.name} MIDI channel`} value={d.channel} onChange={(v) => patchDrum(i, { channel: v })} min={0} max={15} format={channelText} hint="Channel 10 is General MIDI drums." />
-              <ActionButton label={`Play ${d.name} test hit`} hint="Sends this note on this channel once, to check what the other app does with it" onPress={() => engine.sendNote(d.channel, d.note, d.velocity, 200)} />
+              <ActionButton label={`Play ${d.name} test hit`} hint="Sends this note on this channel once, to check what the other app does with it" onPress={() => engine.sendNote(d.channel, d.note, d.velocity, 200, 6)} />
               <Stepper
                 label={`${d.name} rhythm`}
                 value={d.rhythm}
@@ -3387,7 +3520,7 @@ export default function App() {
                 format={(v) => (v === 0 ? 'exact' : `up to ${v} milliseconds late`)}
                 hint="Each hit lands a little late, at random, so the pattern feels played instead of clocked"
               />
-              <ActionButton label={`Play ${d.name} test hit`} hint="Sends this note on this channel once, to check what the other app does with it" onPress={() => engine.sendNote(d.channel, d.note, d.velocity, 200)} />
+              <ActionButton label={`Play ${d.name} test hit`} hint="Sends this note on this channel once, to check what the other app does with it" onPress={() => engine.sendNote(d.channel, d.note, d.velocity, 200, 6)} />
               </Section>
             </Section>
           ))}
@@ -3574,6 +3707,8 @@ export default function App() {
             )}
           </Section>
 
+
+          {part !== 'loops' && renderPlugin(part)}
 
           {part !== 'loops' && (
             <Section title={`${partName}: internal synth`}>
