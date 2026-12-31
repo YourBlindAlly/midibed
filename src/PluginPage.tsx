@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
 import { ActionButton, Note, Section, Stepper } from './controls';
 import { engine } from './engine';
-import { CONTROLS_PER_PAGE, PLUGIN_PARTS, PLUGIN_PART_NAMES, PluginChoice, PluginInfo, PluginNews, PluginPart, PluginSlot, samePlugin } from './plugins';
+import { CONTROLS_PER_PAGE, PLUGIN_PARTS, PLUGIN_PART_NAMES, PluginChoice, PluginInfo, PluginNews, PluginPart, PluginSlot, LUMBEAT_MODE_CC, isLumbeat, samePlugin } from './plugins';
 import { colors, fonts } from './theme';
 
 type Props = {
@@ -14,6 +14,7 @@ type Props = {
   onLook: () => void;
   onChoose: (choice: PluginChoice | null) => void;
   onLevel: (level: number) => void;
+  onChannel: (channel: number) => void;
   /** Its sound was changed here, so it needs saving. */
   onSoundChanged: () => void;
   onTest: () => void;
@@ -26,12 +27,14 @@ function FlickRow({ label, text, onStep, hint }: { label: string; text: string; 
 }
 
 /** The plugin on one part: which one, its volume, its presets and its controls. */
-export function PluginPage({ part, slot, news, choices, onLook, onChoose, onLevel, onSoundChanged, onTest, children }: Props) {
+export function PluginPage({ part, slot, news, choices, onLook, onChoose, onLevel, onChannel, onSoundChanged, onTest, children }: Props) {
   const n = PLUGIN_PARTS.indexOf(part);
   const name = PLUGIN_PART_NAMES[part];
   const [pick, setPick] = useState(0);
   const [info, setInfo] = useState<PluginInfo | null>(null);
   const [page, setPage] = useState(0);
+  const [control, setControl] = useState(LUMBEAT_MODE_CC);
+  const [sent, setSent] = useState(-1);
   const status = slot ? (news && news.name === slot.name ? news.state : 'loading') : 'none';
 
   const read = useCallback(
@@ -50,6 +53,9 @@ export function PluginPage({ part, slot, news, choices, onLook, onChoose, onLeve
   }, [status, news, page, read]);
   useEffect(() => {
     setPage(0);
+    setControl(slot && isLumbeat(slot) ? LUMBEAT_MODE_CC : 1);
+    setSent(-1);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [slot?.kind, slot?.maker, n]);
   // The chooser starts on the plugin in use. Its first place is no plugin, so the plugins count from 1.
   useEffect(() => {
@@ -113,6 +119,49 @@ export function PluginPage({ part, slot, news, choices, onLook, onChoose, onLeve
           {status !== 'loading' && <ActionButton label="Restart the plugin" hint="If it has gone quiet or stopped working" onPress={() => engine.restartPlugin(n)} />}
           <ActionButton flick label={`Play a ${name} test sound`} onPress={onTest} />
           <Stepper label={`${slot.name} volume`} value={slot.level} min={0} max={100} step={5} format={(v) => `${v} percent`} onChange={onLevel} />
+          <Stepper
+            label={`${slot.name} MIDI channel`}
+            value={slot.channel + 1}
+            min={1}
+            max={16}
+            onChange={(v) => onChannel(v - 1)}
+            hint="Most plugins listen to every channel. Drum machines often want 10"
+          />
+          {status === 'ready' && isLumbeat(slot) && (
+            <Text style={styles.text}>
+              Lumbeat drummers play MidiBed's drums only in their Sound Module mode, on channel 10. Flick the control value below up one at a time, playing a test sound after each, until you hear a drum.
+            </Text>
+          )}
+          {status === 'ready' && (
+            <Section inner title={`${slot.name}: send a MIDI control`}>
+              <Note>For things a plugin only does by MIDI. Flicking the value sends it to this plugin alone.</Note>
+              <Stepper
+                label="Control number"
+                value={control}
+                min={0}
+                max={119}
+                bigStep={10}
+                onChange={(v) => {
+                  setControl(v);
+                  setSent(-1);
+                }}
+              />
+              <Stepper
+                label="Control value"
+                value={sent}
+                min={-1}
+                max={127}
+                bigStep={10}
+                format={(v) => (v < 0 ? 'nothing sent yet' : `${v} sent`)}
+                onChange={(v) => {
+                  if (v < 0) return;
+                  setSent(v);
+                  engine.sendPluginControl(n, control, v);
+                  onSoundChanged();
+                }}
+              />
+            </Section>
+          )}
           {info && info.presetCount > 0 && (
             <FlickRow
               label={`${slot.name} preset`}

@@ -3,8 +3,6 @@
 name: Plugin probe
 on:
   workflow_dispatch: {}
-  push:
-    branches: [plugin-probe]
 jobs:
   probe:
     runs-on: macos-26
@@ -13,11 +11,11 @@ jobs:
       - uses: actions/checkout@v4
       - name: Build
         run: |
-          mkdir out; cp modules/midibed-engine/ios/PluginRack.swift tools/plugin-probe/main.swift out/; cd out
+          mkdir out; cp modules/midibed-engine/ios/PluginRack.swift modules/midibed-engine/ios/PlayerBreath.swift tools/plugin-probe/main.swift out/; cd out
           sed -i '' 's/options: .loadOutOfProcess/options: []/' PluginRack.swift
           SDK=$(xcrun --sdk iphonesimulator --show-sdk-path)
-          xcrun --sdk iphonesimulator swiftc -swift-version 5 -target arm64-apple-ios17.0-simulator -sdk "$SDK" PluginRack.swift main.swift -o probe-ios
-          xcrun swiftc -swift-version 5 PluginRack.swift main.swift -o probe-mac || true
+          xcrun --sdk iphonesimulator swiftc -swift-version 5 -target arm64-apple-ios17.0-simulator -sdk "$SDK" PluginRack.swift PlayerBreath.swift main.swift -o probe-ios
+          xcrun swiftc -swift-version 5 PluginRack.swift PlayerBreath.swift main.swift -o probe-mac || true
       - name: iPhone simulator
         if: always()
         run: |

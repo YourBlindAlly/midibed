@@ -40,6 +40,8 @@ final class PluginFeed {
   private let blocks: UnsafeMutablePointer<AUScheduleMIDIEventBlock?>
   private let lock: UnsafeMutablePointer<os_unfair_lock>
   private let bytes: UnsafeMutablePointer<UInt8>
+  /// The MIDI channel (0...15) each part's plugin is sent. Only the engine's own queue uses this.
+  var channel = [UInt8](repeating: 0, count: PluginPart.count)
   /// The output's sample rate, for placing a note inside a slice.
   var rate: Double = 48000
   private unowned let synth: MidiBedTestSynth
@@ -77,8 +79,8 @@ final class PluginFeed {
   /// One message, to be heard at `time` (the engine's clock). Kept in time order; equal times keep the order they came in.
   func post(part: Int, status: UInt8, d1: UInt8, d2: UInt8, at time: Double) {
     guard part >= 0, part < PluginPart.count else { return }
-    // One plugin plays one part, so everything goes on its first channel.
-    let e = Event(time: time, part: part, status: status & 0xF0, d1: d1 & 0x7F, d2: d2 & 0x7F)
+    // One plugin plays one part, so everything goes on the one channel chosen for it (drum machines often want 10).
+    let e = Event(time: time, part: part, status: status & 0xF0 | channel[part] & 0x0F, d1: d1 & 0x7F, d2: d2 & 0x7F)
     os_unfair_lock_lock(lock)
     if count >= capacity {
       // The sound has been away for a long time: nothing that waited is worth starting any more.
@@ -163,6 +165,7 @@ final class PluginRack {
     var name: String
     var soundId: String
     var sound: String?
+    var channel: Int? = nil
   }
 
   private final class Loaded {

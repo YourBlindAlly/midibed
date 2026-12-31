@@ -84,6 +84,9 @@ export type DancerState = {
   legato: number;
   /** 0-100: how much the loudness varies from note to note, like breath pressure. */
   humanize: number;
+  /** 0-100: how much the sound swells and dies away with each breath (0 = off), and which control change carries it (BREATH_CCS). */
+  breath: number;
+  breathCC: number;
   /** Vibrato depth in cents (0 = off), rate in tenths of a hertz, and how long after a note starts it begins (ms). */
   vibratoDepth: number;
   vibratoRate: number;
@@ -108,6 +111,9 @@ export type DancerState = {
   dipTime: number;
   seed: number; // change it to get different phrases
 };
+
+export const BREATH_CCS = [11, 2];
+export const BREATH_CC_NAMES = ['expression, control 11', 'breath, control 2'];
 
 export const defaultDancer: DancerState = {
   enabled: false,
@@ -135,6 +141,8 @@ export const defaultDancer: DancerState = {
   carryOn: true,
   legato: 50,
   humanize: 30,
+  breath: 0,
+  breathCC: 0,
   vibratoDepth: 0,
   vibratoRate: 50,
   vibratoDelay: 300,

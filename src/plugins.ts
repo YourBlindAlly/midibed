@@ -18,8 +18,8 @@ export const PLUGIN_PART_NAMES: Record<PluginPart, string> = {
 
 /** A plugin on this device: three numbers say which one it is. */
 export type PluginChoice = { type: number; kind: number; maker: number; name: string; makerName: string };
-/** A plugin on a part. `soundId` is empty until its sound has been changed here; level is a percentage. */
-export type PluginSlot = PluginChoice & { soundId: string; level: number };
+/** A plugin on a part. `soundId` is empty until its sound has been changed here; level is a percentage; channel 0 to 15. */
+export type PluginSlot = PluginChoice & { soundId: string; level: number; channel: number };
 export type PluginSet = Partial<Record<PluginPart, PluginSlot>>;
 
 export type PluginControl = { id: string; name: string; value: string };
@@ -35,6 +35,12 @@ export type PluginInfo = {
 export type PluginNews = { part: number; state: PluginInfo['state']; name: string; message?: string | null };
 
 export const DEFAULT_PLUGIN_LEVEL = 80;
+/** Drums are on MIDI channel 10 by custom, and some drum plugins (Lumbeat's) listen to nothing else. */
+export const defaultPluginChannel = (part: PluginPart) => (part === 'drums' ? 9 : 0);
+/** Lumbeat's drummers play MidiBed's notes only in their Sound Module mode, which they change by this control change. */
+export const LUMBEAT_MODE_CC = 102;
+export const isLumbeat = (p: Pick<PluginChoice, 'name' | 'makerName'>) =>
+  /lumbeat|(pop|soft|funk|jazz|hip ?hop|rock) drum|afro ?latin (percussion|drum)/i.test(`${p.makerName} ${p.name}`);
 /** How many controls the page shows at a time. */
 export const CONTROLS_PER_PAGE = 20;
 
@@ -56,6 +62,7 @@ export function parsePlugins(text: string): PluginSet {
         makerName: typeof p.makerName === 'string' ? p.makerName : '',
         soundId: typeof p.soundId === 'string' ? p.soundId : '',
         level: typeof p.level === 'number' && Number.isFinite(p.level) ? Math.max(0, Math.min(100, Math.round(p.level))) : DEFAULT_PLUGIN_LEVEL,
+        channel: typeof p.channel === 'number' && Number.isInteger(p.channel) && p.channel >= 0 && p.channel <= 15 ? p.channel : defaultPluginChannel(part),
       };
     }
   } catch {
@@ -71,13 +78,13 @@ export const samePlugin = (a: Pick<PluginChoice, 'type' | 'kind' | 'maker'>, b: 
 export function choosePlugin(s: BedState, part: PluginPart, choice: PluginChoice | null): BedState {
   const set = parsePlugins(s.plugins);
   const level = set[part]?.level ?? DEFAULT_PLUGIN_LEVEL;
-  if (choice) set[part] = { type: choice.type, kind: choice.kind, maker: choice.maker, name: choice.name, makerName: choice.makerName, soundId: '', level };
+  if (choice) set[part] = { type: choice.type, kind: choice.kind, maker: choice.maker, name: choice.name, makerName: choice.makerName, soundId: '', level, channel: defaultPluginChannel(part) };
   else delete set[part];
   return { ...s, plugins: JSON.stringify(set) };
 }
 
-/** Change the volume or the saved sound of a part's plugin. Does nothing if the part has none. */
-export function editPlugin(s: BedState, part: PluginPart, change: Partial<Pick<PluginSlot, 'soundId' | 'level'>>): BedState {
+/** Change the volume, the channel or the saved sound of a part's plugin. Does nothing if the part has none. */
+export function editPlugin(s: BedState, part: PluginPart, change: Partial<Pick<PluginSlot, 'soundId' | 'level' | 'channel'>>): BedState {
   const set = parsePlugins(s.plugins);
   const slot = set[part];
   if (!slot) return s;
@@ -152,7 +159,7 @@ export function pluginsJson(s: Pick<BedState, 'plugins' | 'pluginDrumNotes' | 'd
     const p = set[part];
     if (!p) return [];
     const sound = sounds[p.soundId];
-    return [{ part: i, type: p.type, kind: p.kind, maker: p.maker, name: p.name, soundId: sound ? p.soundId : '', ...(sound ? { sound } : {}) }];
+    return [{ part: i, type: p.type, kind: p.kind, maker: p.maker, name: p.name, channel: p.channel, soundId: sound ? p.soundId : '', ...(sound ? { sound } : {}) }];
   });
   return JSON.stringify({ plugins, drumNotes: drumNoteMap(s) });
 }

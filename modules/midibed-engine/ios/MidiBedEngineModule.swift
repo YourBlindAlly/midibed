@@ -62,6 +62,10 @@ public class MidiBedEngineModule: Module {
       DispatchQueue.main.async { self.engine.rack.setLevel(part, Float(level)) }
     }
 
+    Function("sendPluginControl") { (part: Int, number: Int, value: Int) in
+      self.engine.sendPluginControl(part: part, number: number, value: value)
+    }
+
     Function("restartPlugin") { (part: Int) in
       DispatchQueue.main.async { self.engine.rack.restart(part) }
     }

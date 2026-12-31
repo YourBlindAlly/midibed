@@ -51,6 +51,7 @@ type Native = {
   setPlugins(json: string): void;
   setPluginLevel(part: number, level: number): void;
   restartPlugin(part: number): void;
+  sendPluginControl(part: number, number: number, value: number): void;
   pluginInfo(part: number, from: number, count: number): Promise<PluginInfo>;
   stepPluginPreset(part: number, by: number): Promise<string>;
   stepPluginControl(part: number, id: string, by: number): Promise<string>;
@@ -329,6 +330,8 @@ export const engine = {
   setPlugins: (json: string) => native?.setPlugins(json),
   setPluginLevel: (part: number, level: number) => native?.setPluginLevel(part, level),
   restartPlugin: (part: number) => native?.restartPlugin(part),
+  /** One control change for this plugin alone. */
+  sendPluginControl: (part: number, number: number, value: number) => native?.sendPluginControl(part, number, value),
   pluginInfo: async (part: number, from: number, count: number): Promise<PluginInfo | null> => (native ? native.pluginInfo(part, from, count) : null),
   stepPluginPreset: async (part: number, by: number): Promise<string> => (native ? native.stepPluginPreset(part, by) : ''),
   stepPluginControl: async (part: number, id: string, by: number): Promise<string> => (native ? native.stepPluginControl(part, id, by) : ''),

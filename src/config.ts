@@ -8,7 +8,7 @@ import { LaneState, defaultLanes, lanesForEngine, parseLibrary, resolveLoopId } 
 import { parsePools, stringifyPools } from './pools';
 import { buildBassChords, buildPadChords, clampColor, clampMode, MAX_CHORDS } from './chords';
 import { AdvanceRule, advanceBars, defaultAdvance, pickTarget } from './advance';
-import { DancerState, defaultDancer, makePhrases } from './dancer';
+import { BREATH_CCS, DancerState, defaultDancer, makePhrases } from './dancer';
 import { buildBassColorNotes } from './bassrhythm';
 import { KeysVoiceState, defaultKeysVoice } from './keysvoice';
 import { WeaveLine, WeaveState, defaultWeave, hitsMask, lineDegrees, lineHits, lineSteps, weaveBase, weaveIntervals } from './weave';
@@ -1730,6 +1730,7 @@ export function toEngineJson(s: BedState): string {
         dipChance: s.dancer.dipChance / 100,
         dipSec: s.dancer.dipTime / 1000,
         pick: s.dancer.pick,
+        ...(s.dancer.breath > 0 ? { breath: s.dancer.breath / 100, breathCC: BREATH_CCS[s.dancer.breathCC] ?? 11 } : {}),
         phrases: on ? makePhrases(s.dancer, s.harmony.mode, keyRoot(s)) : [],
       };
     })(),

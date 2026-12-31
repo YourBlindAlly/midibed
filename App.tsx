@@ -97,6 +97,7 @@ import {
   START_NOTE_NAMES,
   DancerState,
   VIBRATO_MODE_NAMES,
+  BREATH_CC_NAMES,
   PICK_NAMES,
   SCALES,
   START_NAMES,
@@ -1349,6 +1350,7 @@ export default function App() {
         announceLater(choice ? `Loading ${choice.name}` : 'Built-in sound', 100);
       }}
       onLevel={(level) => setState((s) => editPlugin(s, p, { level }))}
+      onChannel={(channel) => setState((s) => editPlugin(s, p, { channel }))}
       onSoundChanged={() => savePluginSoundSoon(p)}
       onTest={() => pluginTest(p)}
     >
@@ -3081,6 +3083,10 @@ export default function App() {
             <Stepper label="MidiDancer velocity" value={state.dancer.velocity} onChange={(v) => patchDancer({ velocity: v })} min={1} max={127} bigStep={10} />
             <Stepper label="Legato" value={state.dancer.legato} onChange={(v) => patchDancer({ legato: v })} min={0} max={100} step={10} format={(v) => (v === 0 ? 'none, notes are separate' : v === 100 ? 'full, each note holds into the next' : `${v} percent joined`)} hint="Joins notes that follow straight on from one another, so a mono or sampled sound connects them instead of breathing between them" />
             <Stepper label="Humanize" value={state.dancer.humanize} onChange={(v) => patchDancer({ humanize: v })} min={0} max={100} step={10} format={(v) => (v === 0 ? 'none' : `${v} percent`)} hint="Varies how hard each note is played, with a gentle swell across the phrase, like breath pressure" />
+            <Stepper label="Breath" value={state.dancer.breath} onChange={(v) => patchDancer({ breath: v })} min={0} max={100} step={10} format={(v) => (v === 0 ? 'off' : `${v} percent`)} hint="The sound swells and dies away with each run of notes, like a wind player's breath. Best with a wind sound" />
+            {state.dancer.breath > 0 && (
+              <Stepper label="Breath sent as" value={state.dancer.breathCC} onChange={(v) => patchDancer({ breathCC: v })} min={0} max={BREATH_CC_NAMES.length - 1} format={(v) => BREATH_CC_NAMES[v]} hint="Expression works with most sounds. If you hear no swell, try breath" />
+            )}
             <Stepper label="Vibrato depth" value={state.dancer.vibratoDepth} onChange={(v) => patchDancer({ vibratoDepth: v })} min={0} max={100} step={5} format={(v) => (v === 0 ? 'off' : `${v} cents`)} hint="A gentle wobble in the pitch, like a flute player's. Zero is off" />
             {state.dancer.vibratoDepth > 0 && (
               <>

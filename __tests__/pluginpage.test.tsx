@@ -7,6 +7,7 @@ jest.mock('../src/engine', () => ({
     stepPluginPreset: jest.fn(async () => 'Bright, 2 of 3'),
     stepPluginControl: jest.fn(async () => '220 hertz'),
     restartPlugin: jest.fn(),
+    sendPluginControl: jest.fn(),
     rememberFocus: jest.fn(),
     refreshAccessibility: jest.fn(),
   },
@@ -26,7 +27,7 @@ const flute = { type: 1, kind: 9, maker: 3, name: 'Flute', makerName: 'Me' };
 
 function draw(props: Partial<React.ComponentProps<typeof PluginPage>>) {
   const all = {
-    part: 'keys' as const, slot: undefined, news: undefined, choices: [flute, piano], onLook: jest.fn(), onChoose: jest.fn(), onLevel: jest.fn(),
+    part: 'keys' as const, slot: undefined, news: undefined, choices: [flute, piano], onLook: jest.fn(), onChoose: jest.fn(), onLevel: jest.fn(), onChannel: jest.fn(),
     onSoundChanged: jest.fn(), onTest: jest.fn(), ...props,
   };
   const ui = { ui: { mode: 'expanded' as const, open: [], closed: [] } as never, toggle: () => {} };
@@ -57,7 +58,7 @@ test('with no plugin it says the built-in sound plays, and a double tap uses the
 });
 
 test('the plugin in use keeps its sound when double tapped, and None takes it off', async () => {
-  const { all, node } = draw({ slot: { ...piano, soundId: 'x', level: 80 }, news: { part: 2, state: 'ready', name: 'Piano' } });
+  const { all, node } = draw({ slot: { ...piano, soundId: 'x', level: 80, channel: 0 }, news: { part: 2, state: 'ready', name: 'Piano' } });
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   let r: any;
   await act(async () => { r = renderer.create(node); });
@@ -70,7 +71,7 @@ test('the plugin in use keeps its sound when double tapped, and None takes it of
 });
 
 test('presets and controls speak what the plugin answers, and ask for a save', async () => {
-  const slot = { ...piano, soundId: '', level: 80 };
+  const slot = { ...piano, soundId: '', level: 80, channel: 0 };
   const { all, node } = draw({ slot, news: { part: 2, state: 'ready', name: 'Piano' } });
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   let r: any;
@@ -86,7 +87,7 @@ test('presets and controls speak what the plugin answers, and ask for a save', a
 });
 
 test('trouble is explained', async () => {
-  const { node } = draw({ slot: { ...piano, soundId: '', level: 80 }, news: { part: 2, state: 'trouble', name: 'Piano', message: 'Piano stopped working.' } });
+  const { node } = draw({ slot: { ...piano, soundId: '', level: 80, channel: 0 }, news: { part: 2, state: 'trouble', name: 'Piano', message: 'Piano stopped working.' } });
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   let r: any;
   await act(async () => { r = renderer.create(node); });
@@ -95,7 +96,7 @@ test('trouble is explained', async () => {
 });
 
 test('the test sound plays on a flick and on a double tap', async () => {
-  const { all, node } = draw({ slot: { ...piano, soundId: '', level: 80 }, news: { part: 2, state: 'ready', name: 'Piano' } });
+  const { all, node } = draw({ slot: { ...piano, soundId: '', level: 80, channel: 0 }, news: { part: 2, state: 'ready', name: 'Piano' } });
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   let r: any;
   await act(async () => { r = renderer.create(node); });
@@ -104,4 +105,20 @@ test('the test sound plays on a flick and on a double tap', async () => {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   await act(async () => r.root.findAll((n: any) => n.props.accessibilityLabel === 'Play a Keys test sound' && n.props.onPress)[0].props.onPress());
   expect(all.onTest).toHaveBeenCalledTimes(2);
+});
+
+test('a Lumbeat drummer gets its mode control, and each flick sends the next value', async () => {
+  const pop = { ...piano, name: 'Pop Drummer', makerName: 'Lumbeat' };
+  const { all, node } = draw({ part: 'drums', slot: { ...pop, soundId: '', level: 80, channel: 9 }, news: { part: 6, state: 'ready', name: 'Pop Drummer' } });
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  let r: any;
+  await act(async () => { r = renderer.create(node); });
+  expect(find(r, 'Pop Drummer MIDI channel').props.accessibilityValue.text).toBe('10');
+  expect(find(r, 'Control number').props.accessibilityValue.text).toBe('102');
+  await flick(r, 'Control value');
+  await flick(r, 'Control value');
+  expect((engine.sendPluginControl as jest.Mock).mock.calls).toEqual([[6, 102, 0], [6, 102, 1]]);
+  expect(all.onSoundChanged).toHaveBeenCalledTimes(2);
+  await flick(r, 'Pop Drummer MIDI channel');
+  expect(all.onChannel).toHaveBeenCalledWith(10);
 });

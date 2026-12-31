@@ -12,6 +12,8 @@ var notifyCalls = 0, notifyHostValid = 0, observerCalls = 0
 var renders = 0, eventsSeen = 0, onsSeen = 0, renderHostValid = 0, sourceCalls = 0
 var order = [String]()
 func mark(_ s: String) { if order.count < 40 { order.append(s) } }
+var lastStatus: UInt8 = 0
+var controls = [(UInt8, UInt8)]()
 var onAt = 0.0, postedAt = 0.0
 
 final class Tone: AUAudioUnit {
@@ -32,6 +34,8 @@ final class Tone: AUAudioUnit {
         if p.pointee.head.eventType == .MIDI {
           eventsSeen += 1
           let m = p.pointee.MIDI
+          lastStatus = m.data.0
+          if m.data.0 & 0xF0 == 0xB0 { controls.append((m.data.1, m.data.2)) }
           if m.data.0 & 0xF0 == 0x90 { on = true; onsSeen += 1; onAt = ProcessInfo.processInfo.systemUptime }
           if m.data.0 & 0xF0 == 0x80 { on = false }
         } else { print("other event type", p.pointee.head.eventType.rawValue) }
@@ -105,5 +109,16 @@ set([want(0, kind)]); hear("a plugin after none", 0)
 rack.setOutputMode(2); set([]); set([want(1, kind)]); hear("one side, joined afresh", 1, side: 2)
 engine.stop(); wait(0.3); try? engine.start(); wait(0.3); hear("after the sound stopped and started", 1)
 set([want(1, kind), want(2, otherKind)]); hear("another joins after that", 2); hear("and the first", 1)
+feed.channel[2] = 9; hear("on channel 10", 2)
+func check(_ what: String, _ ok: Bool, _ detail: String) { if !ok { failed += 1 }; print(ok ? "OK  " : "FAIL", what, "|", detail) }
+check("the plugin got channel 10", lastStatus == 0x89, String(lastStatus, radix: 16))
+feed.post(part: 2, status: 0xB0, d1: 102, d2: 2, at: 0); wait(0.3)
+check("a control change arrives", controls.contains { $0.0 == 102 && $0.1 == 2 } && lastStatus == 0xB9, "\(controls)")
+let runs = PlayerBreath.runs([[0, 2, 60, 80], [2, 4, 62, 80], [8, 1, 64, 80]])
+check("breaths split at rests", runs.count == 2 && runs[0] == (0, 6) && runs[1] == (8, 9), "\(runs)")
+let long = stride(from: 0.0, through: 1.0, by: 0.05).map { PlayerBreath.value($0, seconds: 3, amount: 1) }
+check("a long breath swells and dies away", long[0] < 50 && long.max()! == 127 && long[9] == 127 && long.last! < long[0], "\(long)")
+let quick = stride(from: 0.0, through: 1.0, by: 0.1).map { PlayerBreath.value($0, seconds: 0.15, amount: 1) }
+check("a quick note hardly moves", quick.min()! > 105, "\(quick)")
 print(failed == 0 ? "ALL GOOD" : "FAILED \(failed)")
 exit(failed == 0 ? 0 : 1)

@@ -270,6 +270,8 @@ struct MidiBedDancerConfig: Decodable {
   var dipChance: Double     // 0...1 of the long notes
   var dipSec: Double        // each way
   var pick: Int             // 0 in turn, 1 at random, 2 the same one every time, 3 back and forth
+  var breath: Double? = nil   // 0...1: how much the breath swells and dies away (PlayerBreath)
+  var breathCC: Int? = nil    // the control change it is sent as
   var phrases: [MidiBedDancerPhrase]
 }
 
@@ -451,8 +453,10 @@ final class MidiBedEngine {
   private var synthHeld = Set<Int>()
   /// The drum plugin's own notes: (channel << 8 | note MidiBed sends) to the note the plugin wants.
   private var plugDrumNotes: [Int: Int] = [:]
+  private var waitingChannels: [UInt8] = []
   /// A journey switch is waiting for its bar line, and its plugins are being got ready.
   private var pluginsWaiting = false
+  private var breathLeft: Int?
   private var waitingDrumNotes: [Int: Int] = [:]
   /// Which parts will have a plugin once those are in place, and which of them a different one (nil: not known yet).
   private var pluginsSoon: (ready: Set<Int>, changed: Set<Int>)?
@@ -827,6 +831,7 @@ final class MidiBedEngine {
     if pluginsWaiting {
       pluginsWaiting = false
       plugDrumNotes = waitingDrumNotes
+      changeChannels(waitingChannels)
       let soon = pluginsSoon
       if let soon {
         for part in 0..<PluginPart.count where plugReady[part] != soon.ready.contains(part) || soon.changed.contains(part) {
@@ -1610,8 +1615,11 @@ final class MidiBedEngine {
       for n in c.drumNotes where notes[n.channel << 8 | n.from] == nil {
         notes[n.channel << 8 | n.from] = max(0, min(127, n.to))
       }
+      var channels = [UInt8](repeating: 0, count: PluginPart.count)
+      for p in c.plugins where p.part >= 0 && p.part < PluginPart.count { channels[p.part] = UInt8(max(0, min(15, p.channel ?? 0))) }
       let wait = self.running && self.pendingConfig != nil
       self.pluginsWaiting = wait
+      if wait { self.waitingChannels = channels } else { self.changeChannels(channels) }
       self.pluginsSoon = nil
       if wait {
         self.waitingDrumNotes = notes
@@ -1628,6 +1636,31 @@ final class MidiBedEngine {
         self.rack.prepare(c.plugins)
         if !wait { self.rack.commit() }
       }
+    }
+  }
+
+  /// Plugins move to other MIDI channels. What a plugin is holding ends on its old one first, and held bass and pad
+  /// notes start again on the new one.
+  private func changeChannels(_ new: [UInt8]) {
+    guard new.count == PluginPart.count, new != plugFeed.channel else { return }
+    let at = afterWaiting()
+    var moved = Set<Int>()
+    for part in 0..<PluginPart.count where new[part] != plugFeed.channel[part] {
+      moved.insert(part)
+      for key in plugSounding where key >> 8 == part { plugFeed.post(part: part, status: 0x80, d1: UInt8(key & 0x7F), d2: 0, at: at) }
+      plugFeed.channel[part] = new[part]
+    }
+    plugSounding = plugSounding.filter { !moved.contains($0 >> 8) }
+    let bass = moved.contains(PluginPart.bass) && plugReady[PluginPart.bass]
+    let pad = moved.contains(PluginPart.pad) && plugReady[PluginPart.pad]
+    if bass || pad { queue.async { self.resoundHeld(drone: bass, pad: pad, missingOnly: true) } }
+  }
+
+  /// One control change for a part's plugin alone, for things a plugin only does by MIDI (Lumbeat's Sound Module).
+  func sendPluginControl(part: Int, number: Int, value: Int) {
+    queue.async {
+      guard part >= 0, part < PluginPart.count, self.plugReady[part] else { return }
+      self.plugFeed.post(part: part, status: 0xB0, d1: UInt8(max(0, min(119, number))), d2: UInt8(max(0, min(127, value))), at: 0)
     }
   }
 
@@ -3263,6 +3296,7 @@ final class MidiBedEngine {
   private func stepDancer(at time: Double, tickDur: Double, cfg: MidiBedConfig) {
     let d = cfg.dancer
     guard d.enabled, !d.phrases.isEmpty else {
+      if dancerWait == 0 { restBreath() }
       dancerWait = 0
       return
     }
@@ -3297,6 +3331,27 @@ final class MidiBedEngine {
     let ch = UInt8(max(0, min(15, d.channel)))
     let legato = Double(max(0, min(100, d.legato))) / 100
     let events = phrase.events.filter { $0.count >= 4 }
+    // Breath, one for each run of joined notes. Not where another part's sound would swell along with it.
+    let shared = [cfg.drone.channel, cfg.pad.channel, cfg.keys?.channel ?? -1].contains(d.channel) && !plugReady[PluginPart.dancer]
+    let breath = shared ? 0 : max(0, min(1, d.breath ?? 0))
+    let breathCC = max(1, min(119, d.breathCC ?? 11))
+    if breath == 0 || (breathLeft != nil && breathLeft != breathCC) { restBreath() }
+    if breath > 0 {
+      breathLeft = breathCC
+      for run in PlayerBreath.runs(events) {
+        let from = time + Double(run.start) * stepDur
+        let seconds = Double(run.end - run.start) * stepDur
+        var t = 0.0, last = -1
+        while t < seconds {
+          let v = PlayerBreath.value(t / seconds, seconds: seconds, amount: breath)
+          if v != last {
+            pending.append(Pending(time: t == 0 ? from - 0.002 : from + t, status: 0xB0 | ch, d1: UInt8(breathCC), d2: UInt8(v), part: PluginPart.dancer))
+            last = v
+          }
+          t += 0.03
+        }
+      }
+    }
     for (i, e) in events.enumerated() {
       let startStep = max(0, e[0])
       let start = time + Double(startStep) * stepDur
@@ -3387,6 +3442,13 @@ final class MidiBedEngine {
       pending.append(Pending(time: start, status: 0x90 | ch, d1: note, d2: vel, part: PluginPart.dancer))
       pending.append(Pending(time: off, status: 0x80 | ch, d1: note, d2: 0, part: PluginPart.dancer))
     }
+  }
+
+  /// The control change MidiDancer's breath last moved, so it can be put back to full and nothing is left quiet.
+  private func restBreath() {
+    guard let cc = breathLeft, let cfg = config else { return }
+    breathLeft = nil
+    emit(0xB0 | UInt8(max(0, min(15, cfg.dancer.channel))), UInt8(cc), 127, part: PluginPart.dancer)
   }
 
   private func emitMotion(_ reason: String) {
@@ -3854,6 +3916,7 @@ final class MidiBedEngine {
     sounding.removeAll()
     silencePlugins(soft: soft)
     allNotesOff()
+    if !soft { restBreath() }
     if midi, !soft {
       for ch in 0..<16 { sendMIDI(0xB0 | UInt8(ch), 120, 0, to: [0, 1, 2, 3, 4, 5, 6]) }
       // and put the pitch bend back to the centre on the MidiDancer channel

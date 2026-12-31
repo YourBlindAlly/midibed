@@ -1,7 +1,7 @@
-import { defaultState, migrateState, newJourney, switchJourney } from '../src/config';
+import { defaultState, migrateState, newJourney, switchJourney, toEngineJson } from '../src/config';
 import { backupPluginSounds, backupText, parseBackup } from '../src/backup';
 import {
-  PLUGIN_PARTS, choosePlugin, drumNoteMap, editPlugin, parsePlugins, pluginDrumNote, pluginLevels, pluginsJson, setPluginDrumNote, soundIdsIn,
+  PLUGIN_PARTS, choosePlugin, drumNoteMap, editPlugin, isLumbeat, parsePlugins, pluginDrumNote, pluginLevels, pluginsJson, setPluginDrumNote, soundIdsIn,
 } from '../src/plugins';
 
 const piano = { type: 1635085685, kind: 1, maker: 2, name: 'Piano', makerName: 'Me' };
@@ -31,7 +31,7 @@ test('a plugin, its sound and its volume belong to the journey', () => {
   s = choosePlugin(s, 'keys', null);
   expect(parsePlugins(s.plugins)).toEqual({});
   s = switchJourney(s, 0);
-  expect(parsePlugins(s.plugins).keys).toEqual({ ...piano, soundId: 'abc', level: 50 });
+  expect(parsePlugins(s.plugins).keys).toEqual({ ...piano, soundId: 'abc', level: 50, channel: 0 });
   expect(soundIdsIn(s)).toEqual(['abc']);
 });
 
@@ -64,7 +64,7 @@ test('a drum plugin starts from the standard notes, and changes are remembered f
 test('the engine gets the sounds that are there, and a plain start for one that is not', () => {
   let s = editPlugin(choosePlugin(defaultState, 'pad', piano), 'pad', { soundId: 'abc' });
   expect(JSON.parse(pluginsJson(s, { abc: 'data' })).plugins).toEqual([
-    { part: 1, type: piano.type, kind: 1, maker: 2, name: 'Piano', soundId: 'abc', sound: 'data' },
+    { part: 1, type: piano.type, kind: 1, maker: 2, name: 'Piano', channel: 0, soundId: 'abc', sound: 'data' },
   ]);
   expect(JSON.parse(pluginsJson(s, {})).plugins[0].soundId).toBe('');
   s = { ...editPlugin(s, 'pad', { level: 50 }), mixer: { ...s.mixer, pad: 50 } };
@@ -82,4 +82,29 @@ test('a backup carries the plugin sounds', () => {
 test('the app asks for the permission that shows other makers\' plugins', () => {
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   expect(require('../app.config.js').expo.ios.entitlements).toEqual({ 'inter-app-audio': true });
+});
+
+test('a drum plugin starts on channel 10, the others on 1, and a changed channel is sent on without starting it afresh', () => {
+  let s = choosePlugin(choosePlugin(defaultState, 'drums', kit), 'keys', piano);
+  const sent = (x: typeof s) => JSON.parse(pluginsJson(x, {})).plugins.map((p: { part: number; channel: number; soundId: string }) => [p.part, p.channel, p.soundId]);
+  expect(sent(s)).toEqual([[2, 0, ''], [6, 9, '']]);
+  s = editPlugin(s, 'drums', { channel: 0 });
+  expect(sent(s)).toEqual([[2, 0, ''], [6, 0, '']]);
+  // saved before there was a channel
+  const old = JSON.stringify({ drums: { ...kit, soundId: '', level: 80 }, pad: { ...piano, soundId: '', level: 80 } });
+  expect([parsePlugins(old).drums?.channel, parsePlugins(old).pad?.channel]).toEqual([9, 0]);
+});
+
+test("Lumbeat's drummers are known by maker or by name", () => {
+  expect(['Pop Drummer', 'Soft Drummer', 'AfroLatin Percussion Machine', 'Rock Drum Machine', 'Hip Hop Drummer'].every((name) => isLumbeat({ name, makerName: '' }))).toBe(true);
+  expect(isLumbeat({ name: 'Anything', makerName: 'Lumbeat' })).toBe(true);
+  expect(isLumbeat({ name: '909 Drum Machine', makerName: 'AudioKit' })).toBe(false);
+});
+
+test('breath is sent only when it is on', () => {
+  const dancer = (d: object) => JSON.parse(toEngineJson({ ...defaultState, dancer: { ...defaultState.dancer, enabled: true, ...d } })).dancer as Record<string, unknown>;
+  expect('breath' in dancer({})).toBe(false);
+  expect(dancer({ breath: 60, breathCC: 1 })).toMatchObject({ breath: 0.6, breathCC: 2 });
+  // and it does not touch the phrases
+  expect(dancer({ breath: 60 }).phrases).toEqual(dancer({}).phrases);
 });

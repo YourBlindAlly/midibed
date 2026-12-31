@@ -1,2 +1,5 @@
-Plugins now make sound. In build 36 a plugin loaded and said it was ready, but it was joined in the wrong order, so it was never asked to play. That is fixed for every part, and for changing or restarting a plugin.
-Everything else is as it was in build 36.
+Choosing a plugin is one control now: flick through the list, then double tap to use the one you are on. None, built-in sound, is the first in the list. Double tapping the one in use changes nothing.
+Test sounds play on a flick up or down. Double tap still works.
+Each plugin has its own MIDI channel. Drum plugins start on 10 and the others on 1. If a drum plugin goes quiet, try 1.
+Lumbeat drummers: they play MidiBed's drums only in their Sound Module mode. On Parts, Drums, open the group called send a MIDI control. Flick Control value up one at a time, playing a test sound after each, until you hear a drum.
+MidiDancer has a Breath setting: the sound swells and dies away with each run of notes, for wind sounds. It is off until you turn it up.
