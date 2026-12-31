@@ -36,17 +36,37 @@ function draw(props: Partial<React.ComponentProps<typeof PluginPage>>) {
 const find = (r: any, label: string) => r.root.findAll((n: any) => n.props.accessibilityLabel === label && n.props.accessible !== false)[0];
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const flick = (r: any, label: string) => act(async () => find(r, label).props.onAccessibilityAction({ nativeEvent: { actionName: 'increment' } }));
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const tap = (r: any) => act(async () => r.root.findAll((n: any) => n.props.accessibilityLabel === 'Choose a plugin' && n.props.onPress)[0].props.onPress());
 
-test('with no plugin it says the built-in sound plays, and choosing needs a press', async () => {
+test('with no plugin it says the built-in sound plays, and a double tap uses the one it is on', async () => {
   const { all, node } = draw({});
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   let r: any;
   await act(async () => { r = renderer.create(node); });
   expect(find(r, 'Keys plugin').props.accessibilityValue.text).toContain('built-in sound');
-  await flick(r, 'Plugin to choose');
+  expect(find(r, 'Choose a plugin').props.accessibilityValue.text).toBe('None, built-in sound, in use');
+  await tap(r);
   expect(all.onChoose).not.toHaveBeenCalled();
-  await act(async () => find(r, 'Use Piano for Keys').props.onPress());
+  await flick(r, 'Choose a plugin');
+  await flick(r, 'Choose a plugin');
+  expect(find(r, 'Choose a plugin').props.accessibilityValue.text).toBe('Piano, by Me, 2 of 2');
+  expect(all.onChoose).not.toHaveBeenCalled();
+  await tap(r);
   expect(all.onChoose).toHaveBeenCalledWith(piano);
+});
+
+test('the plugin in use keeps its sound when double tapped, and None takes it off', async () => {
+  const { all, node } = draw({ slot: { ...piano, soundId: 'x', level: 80 }, news: { part: 2, state: 'ready', name: 'Piano' } });
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  let r: any;
+  await act(async () => { r = renderer.create(node); });
+  expect(find(r, 'Choose a plugin').props.accessibilityValue.text).toBe('Piano, by Me, 2 of 2, in use');
+  await tap(r);
+  expect(all.onChoose).not.toHaveBeenCalled();
+  await flick(r, 'Choose a plugin');
+  await tap(r);
+  expect(all.onChoose).toHaveBeenCalledWith(null);
 });
 
 test('presets and controls speak what the plugin answers, and ask for a save', async () => {
@@ -72,4 +92,16 @@ test('trouble is explained', async () => {
   await act(async () => { r = renderer.create(node); });
   expect(find(r, 'Keys plugin').props.accessibilityValue.text).toBe('Piano stopped working.');
   expect(find(r, 'Restart the plugin')).toBeTruthy();
+});
+
+test('the test sound plays on a flick and on a double tap', async () => {
+  const { all, node } = draw({ slot: { ...piano, soundId: '', level: 80 }, news: { part: 2, state: 'ready', name: 'Piano' } });
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  let r: any;
+  await act(async () => { r = renderer.create(node); });
+  await flick(r, 'Play a Keys test sound');
+  expect(all.onTest).toHaveBeenCalledTimes(1);
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  await act(async () => r.root.findAll((n: any) => n.props.accessibilityLabel === 'Play a Keys test sound' && n.props.onPress)[0].props.onPress());
+  expect(all.onTest).toHaveBeenCalledTimes(2);
 });

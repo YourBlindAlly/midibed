@@ -1,5 +1,5 @@
 import React, { createContext, useContext } from 'react';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { AccessibilityActionEvent, AccessibilityProps, Pressable, StyleSheet, Text, View } from 'react-native';
 import { engine } from './engine';
 import { Diamond, Octagon, colors, fonts } from './theme';
 import { SectionUi, defaultSectionUi, isCollapsed } from './sectionui';
@@ -61,6 +61,8 @@ type StepperProps = {
   /** Text spoken/shown for the value, e.g. "D2" instead of "38". */
   format?: (v: number) => string;
   hint?: string;
+  /** What a double tap does with the value it is on. */
+  onChoose?: () => void;
 };
 
 /**
@@ -69,7 +71,7 @@ type StepperProps = {
  * a Text, because on-device a Text with these props did not fire the actions.
  * The visible buttons are hidden from VoiceOver so each control is ONE stop.
  */
-export function Stepper({ label, value, onChange, min, max, step = 1, bigStep, wrap, format, hint }: StepperProps) {
+export function Stepper({ label, value, onChange, min, max, step = 1, bigStep, wrap, format, hint, onChoose }: StepperProps) {
   const { hints } = useContext(HelpContext);
   const clamp = (v: number) => (wrap ? (v > max ? min : v < min ? max : v) : Math.max(min, Math.min(max, v)));
   const text = format ? format(value) : String(value);
@@ -85,16 +87,19 @@ export function Stepper({ label, value, onChange, min, max, step = 1, bigStep, w
       : []),
   ];
 
+  // With something to choose, a double tap (or a tap on the name) does it, the way a Toggle is switched.
+  const Row: React.ElementType = onChoose ? Pressable : View;
   return (
-    <View
+    <Row
       style={styles.row}
       accessible
+      {...(onChoose ? { onPress: () => { refreshSoon(); onChoose(); } } : {})}
       accessibilityRole="adjustable"
       accessibilityLabel={label}
       accessibilityValue={{ text }}
       accessibilityHint={hints ? hint ?? 'Swipe up or down to adjust' : undefined}
       accessibilityActions={actions}
-      onAccessibilityAction={(e) => {
+      onAccessibilityAction={(e: AccessibilityActionEvent) => {
         refreshSoon();
         switch (e.nativeEvent.actionName) {
           case 'increment':
@@ -124,7 +129,7 @@ export function Stepper({ label, value, onChange, min, max, step = 1, bigStep, w
           <Text accessible={false} style={styles.btnText}>+</Text>
         </Pressable>
       </View>
-    </View>
+    </Row>
   );
 }
 
@@ -179,8 +184,19 @@ export function Toggle({ label, value, onChange, hint }: ToggleProps) {
   );
 }
 
-export function ActionButton({ label, onPress, hint }: { label: string; onPress: () => void; hint?: string }) {
+/** `flick`: a VoiceOver flick up or down does it too, for things worth doing again and again, such as a test sound. */
+export function ActionButton({ label, onPress, hint, flick }: { label: string; onPress: () => void; hint?: string; flick?: boolean }) {
   const { hints } = useContext(HelpContext);
+  const flickProps: AccessibilityProps = flick
+    ? {
+        accessibilityRole: 'adjustable',
+        accessibilityHint: hints ? `${hint ? `${hint}. ` : ''}Swipe up or down, or double tap, to play it` : undefined,
+        accessibilityActions: [{ name: 'increment' }, { name: 'decrement' }],
+        onAccessibilityAction: (e) => {
+          if (e.nativeEvent.actionName === 'increment' || e.nativeEvent.actionName === 'decrement') onPress();
+        },
+      }
+    : {};
   return (
     <Pressable
       hitSlop={SLOP}
@@ -188,6 +204,7 @@ export function ActionButton({ label, onPress, hint }: { label: string; onPress:
       accessibilityRole="button"
       accessibilityLabel={label}
       accessibilityHint={hints ? hint : undefined}
+      {...flickProps}
       onPress={() => {
         refreshSoon();
         onPress();

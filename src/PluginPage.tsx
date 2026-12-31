@@ -51,15 +51,20 @@ export function PluginPage({ part, slot, news, choices, onLook, onChoose, onLeve
   useEffect(() => {
     setPage(0);
   }, [slot?.kind, slot?.maker, n]);
-  // The chooser starts on the plugin in use.
+  // The chooser starts on the plugin in use. Its first place is no plugin, so the plugins count from 1.
   useEffect(() => {
     if (!choices) return;
     const at = slot ? choices.findIndex((c) => samePlugin(c, slot)) : -1;
-    setPick(at < 0 ? 0 : at);
+    setPick(at + 1);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [choices, slot?.kind, slot?.maker, n]);
 
-  const chosen = choices?.[Math.min(pick, choices.length - 1)];
+  const inUse = (c: PluginChoice | undefined) => (c ? !!slot && samePlugin(c, slot) : !slot);
+  const pickText = (v: number) => {
+    const c = choices?.[v - 1];
+    const words = c ? `${c.name}${c.makerName ? `, by ${c.makerName}` : ''}, ${v} of ${choices?.length}` : 'None, built-in sound';
+    return inUse(c) ? `${words}, in use` : words;
+  };
   const statusText = !slot
     ? 'None. The built-in sound plays.'
     : status === 'ready'
@@ -82,25 +87,31 @@ export function PluginPage({ part, slot, news, choices, onLook, onChoose, onLeve
       ) : (
         <>
           <Stepper
-            label="Plugin to choose"
-            value={Math.min(pick, choices.length - 1)}
+            label="Choose a plugin"
+            value={Math.min(pick, choices.length)}
             min={0}
-            max={choices.length - 1}
+            max={choices.length}
             wrap
             bigStep={10}
-            format={(v) => `${choices[v]?.name ?? ''}${choices[v]?.makerName ? `, by ${choices[v].makerName}` : ''}, ${v + 1} of ${choices.length}`}
+            format={pickText}
             onChange={setPick}
-            hint="Nothing changes until you press Use"
+            // The one in use is left alone: choosing it again would throw away the sound made with it.
+            onChoose={() => {
+              const c = choices[Math.min(pick, choices.length) - 1];
+              if (!inUse(c)) onChoose(c ?? null);
+            }}
+            hint="Swipe up or down to look, then double tap to use the one you hear"
           />
-          {chosen && !(slot && samePlugin(chosen, slot)) && <ActionButton label={`Use ${chosen.name} for ${name}`} onPress={() => onChoose(chosen)} />}
+          <Note>With VoiceOver off, tap the name to use it.</Note>
         </>
       )}
       <ActionButton label="Look for plugins again" hint="After installing a new one" onPress={onLook} />
       {slot && (
         <>
-          <ActionButton label={`Take ${slot.name} off, use the built-in sound`} onPress={() => onChoose(null)} />
+          {/* If its app is gone from this device the list may be empty, so there is still a way to take it off. */}
+          {choices?.length === 0 && <ActionButton label={`Take ${slot.name} off, use the built-in sound`} onPress={() => onChoose(null)} />}
           {status !== 'loading' && <ActionButton label="Restart the plugin" hint="If it has gone quiet or stopped working" onPress={() => engine.restartPlugin(n)} />}
-          <ActionButton label={`Play a ${name} test sound`} onPress={onTest} />
+          <ActionButton flick label={`Play a ${name} test sound`} onPress={onTest} />
           <Stepper label={`${slot.name} volume`} value={slot.level} min={0} max={100} step={5} format={(v) => `${v} percent`} onChange={onLevel} />
           {info && info.presetCount > 0 && (
             <FlickRow

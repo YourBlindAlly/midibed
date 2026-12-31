@@ -664,6 +664,7 @@ export default function App() {
                     hint="Which app this line is sent to. Add apps that are not listed on the Setup tab."
                   />
                   <ActionButton
+                    flick
                     label={`Play line ${i + 1} test note`}
                     hint="Plays the home note for a moment on this line's channel, to check routing"
                     onPress={() => engine.sendNote(weaveLineChannel(state, i), state.weave.register, l.velocity, 1000)}
@@ -1378,7 +1379,7 @@ export default function App() {
                 setTimeout(() => hit(row), 250);
               }}
             />
-            <ActionButton label={`Play ${row.name}`} onPress={() => hit(row)} />
+            <ActionButton flick label={`Play ${row.name}`} onPress={() => hit(row)} />
           </React.Fragment>
         ))}
       </Section>
@@ -3271,7 +3272,7 @@ export default function App() {
                 hint="MIDI note sent. With the General MIDI profile this steps between named drums only."
               />
               <Stepper label={`${d.name} MIDI channel`} value={d.channel} onChange={(v) => patchDrum(i, { channel: v })} min={0} max={15} format={channelText} hint="Channel 10 is General MIDI drums." />
-              <ActionButton label={`Play ${d.name} test hit`} hint="Sends this note on this channel once, to check what the other app does with it" onPress={() => engine.sendNote(d.channel, d.note, d.velocity, 200, 6)} />
+              <ActionButton flick label={`Play ${d.name} test hit`} hint="Sends this note on this channel once, to check what the other app does with it" onPress={() => engine.sendNote(d.channel, d.note, d.velocity, 200, 6)} />
               <Stepper
                 label={`${d.name} rhythm`}
                 value={d.rhythm}
@@ -3520,7 +3521,7 @@ export default function App() {
                 format={(v) => (v === 0 ? 'exact' : `up to ${v} milliseconds late`)}
                 hint="Each hit lands a little late, at random, so the pattern feels played instead of clocked"
               />
-              <ActionButton label={`Play ${d.name} test hit`} hint="Sends this note on this channel once, to check what the other app does with it" onPress={() => engine.sendNote(d.channel, d.note, d.velocity, 200, 6)} />
+              <ActionButton flick label={`Play ${d.name} test hit`} hint="Sends this note on this channel once, to check what the other app does with it" onPress={() => engine.sendNote(d.channel, d.note, d.velocity, 200, 6)} />
               </Section>
             </Section>
           ))}
@@ -3910,16 +3911,16 @@ export default function App() {
               />
             )}
             {part === 'bass' && (
-              <ActionButton label="Play bass drone test note" hint="Plays the key note for a moment on the bass drone channel, to check routing" onPress={() => engine.sendNote(state.drone.channel, keyRoot(state), state.drone.velocity, 1500)} />
+              <ActionButton flick label="Play bass drone test note" hint="Plays the key note for a moment on the bass drone channel, to check routing" onPress={() => engine.sendNote(state.drone.channel, keyRoot(state), state.drone.velocity, 1500)} />
             )}
             {part === 'pad' && (
-              <ActionButton label="Play pad test chord" hint="Plays the first chord of the pad for a moment, to check routing" onPress={() => padChords(state)[0]?.forEach((n) => engine.sendNote(state.pad.channel, n, state.pad.velocity, 1500))} />
+              <ActionButton flick label="Play pad test chord" hint="Plays the first chord of the pad for a moment, to check routing" onPress={() => padChords(state)[0]?.forEach((n) => engine.sendNote(state.pad.channel, n, state.pad.velocity, 1500))} />
             )}
             {part === 'keys' && (
-              <ActionButton label="Play keys test chord" hint="Plays the first chord of the keys for a moment, to check routing" onPress={() => keysChords(state)[0]?.forEach((n) => engine.sendNote(state.keys.channel, n, state.keys.velocity, 1500))} />
+              <ActionButton flick label="Play keys test chord" hint="Plays the first chord of the keys for a moment, to check routing" onPress={() => keysChords(state)[0]?.forEach((n) => engine.sendNote(state.keys.channel, n, state.keys.velocity, 1500))} />
             )}
             {part === 'dancer' && (
-              <ActionButton label="Play MidiDancer test note" hint="Plays one note for a moment on the MidiDancer channel, to check routing" onPress={() => engine.sendNote(state.dancer.channel, state.dancer.register, state.dancer.velocity, 1000)} />
+              <ActionButton flick label="Play MidiDancer test note" hint="Plays one note for a moment on the MidiDancer channel, to check routing" onPress={() => engine.sendNote(state.dancer.channel, state.dancer.register, state.dancer.velocity, 1000)} />
             )}
             {part === 'bass' && droneProfile.mono && (state.drone.octave || state.drone.fifth) && (
               <ActionButton
@@ -4799,6 +4800,7 @@ export default function App() {
                     {renderPackPick(word, t.packId, t.packGroup, (p) => patchTransition(which, p))}
                     <Stepper label={`${word}: level`} value={t.level} onChange={(v) => patchTransition(which, { level: v })} min={5} max={100} step={5} format={(v) => `${v} percent`} />
                     <ActionButton
+                      flick
                       label={`Hear the ${word.toLowerCase()} sound`}
                       hint="Plays one swell from the group now"
                       onPress={() => {
@@ -4832,6 +4834,7 @@ export default function App() {
                     />
                     <Stepper label={`${word}: level`} value={t.level} onChange={(v) => patchTransition(which, { level: v })} min={5} max={100} step={5} format={(v) => `${v} percent`} />
                     <ActionButton
+                      flick
                       label={`Hear the ${word.toLowerCase()} sound`}
                       hint="Plays it once now, so you can judge the shape, colour and level"
                       onPress={() => engine.playTransitionNow(t.shape, t.color, t.beats, t.level / 100)}
@@ -4883,6 +4886,7 @@ export default function App() {
                 <Stepper label="Recurring: length" value={state.recurring.beats} onChange={(v) => patchRecurring({ beats: v })} min={1} max={32} bigStep={4} format={(v) => (v === 1 ? '1 beat' : `${v} beats`)} hint="One length for every shape. Lead-ins rise over this long; the others last this long." />
                 <Stepper label="Recurring: level" value={state.recurring.level} onChange={(v) => patchRecurring({ level: v })} min={5} max={100} step={5} format={(v) => `${v} percent`} />
                 <ActionButton
+                  flick
                   label="Hear the recurring sound"
                   hint="Plays one now, with the first shape you have ticked or chosen"
                   onPress={() => {
