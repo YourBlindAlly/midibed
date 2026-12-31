@@ -390,31 +390,26 @@ final class PluginRack {
       tell(part, "\(l.w.name) cannot be used here, because its sound does not fit MidiBed's.")
       return
     }
-    if bus == nil {
-      let b = AVAudioMixerNode()
-      engine.attach(b)
-      bus = b
-      connectBus()
-    }
-    guard let bus else { return }
-    let strip: AVAudioMixerNode
-    if let s = strips[part] {
-      strip = s
-    } else {
-      strip = AVAudioMixerNode()
-      engine.attach(strip)
-      engine.connect(strip, to: bus, format: f.stereo)
-      strips[part] = strip
-    }
-    engine.attach(unit)
-    engine.connect(unit, to: strip, format: format)
     guard let block = au.scheduleMIDIEventBlock else {
-      engine.detach(unit)
       l.trouble = true
       onReady?(part, false)
       tell(part, "\(l.w.name) does not take notes, so it cannot play this part.")
       return
     }
+    // Join from the plugin towards the output, the output last. While the sound is running, a mixer joined with nothing
+    // playing into it is left asleep, and so is whatever is joined to it later: the plugin says it is ready and is never
+    // asked for any sound (build 36; found with tools/plugin-probe).
+    let first = !current.values.contains { $0.joined }
+    let strip = strips[part] ?? AVAudioMixerNode()
+    let bus = self.bus ?? AVAudioMixerNode()
+    if strip.engine == nil { engine.attach(strip) } else { engine.disconnectNodeOutput(strip) }
+    if bus.engine == nil { engine.attach(bus) } else if first { engine.disconnectNodeOutput(bus) }
+    strips[part] = strip
+    self.bus = bus
+    engine.attach(unit)
+    engine.connect(unit, to: strip, format: format)
+    engine.connect(strip, to: bus, format: f.stereo)
+    if first { connectBus() }
     l.joined = true
     setVolume(part)
     feed.setBlock(part, block)

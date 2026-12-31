@@ -1,4 +1,2 @@
-Instrument plugins. Every part can now be played by an AUv3 plugin inside MidiBed: bass drone, chord pad, keys, MidiDancer, both MidiWeave lines and the drums. On the Parts tab each part has a plugin section. Choose one, press Use, and flick through its presets and controls. The choice and its sound are saved with the journey and go into your backup.
-A drum plugin starts from the standard MIDI drum notes, and you can change any of them by ear.
-The mandala now breathes with the bass and the pad, and shows the chords, so it is not bare when the drums are off.
-New starter journeys follow your own taste: scenes that move on and finish by themselves, longer phrases for one chord scenes, and no built-in shaker or tambourine. Your own journeys are not changed.
+Plugins now make sound. In build 36 a plugin loaded and said it was ready, but it was joined in the wrong order, so it was never asked to play. That is fixed for every part, and for changing or restarting a plugin.
+Everything else is as it was in build 36.

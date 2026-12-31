@@ -1,0 +1,29 @@
+# Runs the real PluginRack.swift with a tiny instrument of its own in the iPhone simulator, and checks that every way
+# of joining, swapping and restarting a plugin makes sound. Run it by hand after changing PluginRack.swift.
+name: Plugin probe
+on:
+  workflow_dispatch: {}
+  push:
+    branches: [plugin-probe]
+jobs:
+  probe:
+    runs-on: macos-26
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build
+        run: |
+          mkdir out; cp modules/midibed-engine/ios/PluginRack.swift tools/plugin-probe/main.swift out/; cd out
+          sed -i '' 's/options: .loadOutOfProcess/options: []/' PluginRack.swift
+          SDK=$(xcrun --sdk iphonesimulator --show-sdk-path)
+          xcrun --sdk iphonesimulator swiftc -swift-version 5 -target arm64-apple-ios17.0-simulator -sdk "$SDK" PluginRack.swift main.swift -o probe-ios
+          xcrun swiftc -swift-version 5 PluginRack.swift main.swift -o probe-mac || true
+      - name: iPhone simulator
+        if: always()
+        run: |
+          ID=$(xcrun simctl list devices available -j | python3 -c "import json,sys;d=json.load(sys.stdin)['devices'];print([x['udid'] for k,v in d.items() if 'iOS' in k for x in v if 'iPhone' in x['name']][-1])")
+          xcrun simctl boot $ID; xcrun simctl bootstatus $ID -b | tail -1
+          xcrun simctl spawn $ID $PWD/out/probe-ios
+      - name: Mac
+        if: always()
+        run: ./out/probe-mac
