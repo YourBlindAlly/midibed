@@ -419,7 +419,7 @@ the rhythm library with the existing code. Decisions from Rusty:
 Slightly melodic pads: Rusty found that 8 chords in the Harmony section on ONE scale degree with varying chord colour
 (sus 2, sus 4, major) gives a melodic flow already, so no separate pad feature for now.
 
-## Plugin host (AUv3), agreed 2026-12-30, NEXT
+## Plugin host (AUv3), agreed 2026-12-30: stage 1 BUILT (round 138), waiting for Rusty's test
 
 Stage 1: one instrument plugin each for the bass drone, chord pad, keys, MidiDancer, MidiWeave lines 1 and 2, and the drums (Rusty asked for drums too). Bring over MidiDitty's PluginRack.swift (private repo YourBlindAlly/mididitty: find, load out of process, presets, controls with spoken values, save the sound, strips; read its NOTES.md 'Plugins on a track' first).
 - Permission: entitlement `inter-app-audio: true` under ios.entitlements in app.config.js (MidiDitty: without it other makers' plugins are not found; the signed build added the capability by itself; read it out of the finished IPA before telling Rusty to install).
