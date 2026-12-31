@@ -418,3 +418,19 @@ the rhythm library with the existing code. Decisions from Rusty:
   note length, swing, a per-scene on/off and a layer switch + solo like the others.
 Slightly melodic pads: Rusty found that 8 chords in the Harmony section on ONE scale degree with varying chord colour
 (sus 2, sus 4, major) gives a melodic flow already, so no separate pad feature for now.
+
+## Plugin host (AUv3), agreed 2026-12-30, NEXT
+
+Stage 1: one instrument plugin each for the bass drone, chord pad, keys, MidiDancer, MidiWeave lines 1 and 2, and the drums (Rusty asked for drums too). Bring over MidiDitty's PluginRack.swift (private repo YourBlindAlly/mididitty: find, load out of process, presets, controls with spoken values, save the sound, strips; read its NOTES.md 'Plugins on a track' first).
+- Permission: entitlement `inter-app-audio: true` under ios.entitlements in app.config.js (MidiDitty: without it other makers' plugins are not found; the signed build added the capability by itself; read it out of the finished IPA before telling Rusty to install).
+- Notes go to a plugin BY PART, not by MIDI channel: the keys, a MidiWeave line and MidiDancer can share a channel, so `emit` needs to know which part a note came from. A part with a plugin is silent in the built-in synth; sending to other apps stays its own switch. Note-offs, all-notes-off and Panic always reach the plugin.
+- Timing: give scheduleMIDIEventBlock the sample time worked out from the same `playAt` the built-in synth uses, so plugins stay in step with the drums (MidiDitty sends 'as soon as possible', up to a slice late).
+- MidiBedTestSynth can replace its AVAudioEngine (media services reset) and restart it: the rack must move to the new engine, and a plugin joining must not stop the sound.
+- The mono / one-side output now happens inside the synth's own render, so plugins would bypass it. Move it to the end of the whole chain, or his monitor side would get plugin sound.
+- Saved per journey (plugin choice and its sound, as text); part level, fades and CC 74/71 go to the plugin as MIDI, but many plugins ignore CC 7/11, so level and fades also set the strip's volume.
+- Drums: each drum's note can already be set; plugins put their sounds on different notes, so a test hit per drum is the way to match them.
+- Not reached by plugins in stage 1: Ugly FX, filter presets, per-note MidiWeave gain (use velocity).
+Stage 2: up to four effects per part, tempo told to plugins. Stage 3: filter movement on plugin controls. Stage 4: effects on the built-in sounds.
+
+## The mandala as a visualizer
+Now follows the scene (parts, breathing, chords, patterns, mode, key, tempo). To follow the actual SOUND the synth has to report each part's level a few times a second (and each plugin strip's). Do it with or after the plugin host.
