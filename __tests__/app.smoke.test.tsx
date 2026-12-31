@@ -120,6 +120,9 @@ describe('whole screen smoke test', () => {
     expect(labels(tree)).toContain('Play');
     await act(async () => holder.props.onMagicTap());
     expect(labels(tree)).toContain('Stop');
+    // Stop waits for the end of the bar; a second tap stops at once.
+    await act(async () => holder.props.onMagicTap());
+    expect(labels(tree)).toContain('Stop now');
     await act(async () => holder.props.onMagicTap());
     expect(labels(tree)).toContain('Play');
   });

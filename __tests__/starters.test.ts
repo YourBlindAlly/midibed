@@ -35,7 +35,7 @@ describe('Go with Guitar starter journey', () => {
     expect(RHYTHMS[kick.rhythm].hits).toEqual([0, 5, 8]);
     expect(kick.accentEvery).toBe(3);
     expect(kick.accentOffset).toBe(1);
-    expect(s1.drums.find((d) => d.name === 'Snare')!.enabled).toBe(false);
+    expect(s1.drums.find((d) => d.name === 'Snare')!.enabled).toBe(true);
     const s2 = applyScene(added, added.scenes[1]);
     expect(s2.drums.find((d) => d.name === 'Snare')!.enabled).toBe(true);
     expect(s2.motion.drums.style).toBe(0);
@@ -178,7 +178,8 @@ describe('Ocarina modal starter journeys (all notes of C major)', () => {
       }
     }
     const s4 = applyScene(added, added.scenes[3]);
-    expect(s4.drums.filter((d) => d.enabled).length).toBeGreaterThanOrEqual(6);
+    // Kick, snare, hat and low tom (the recorded loops play the shaker and tambourine).
+    expect(s4.drums.filter((d) => d.enabled).length).toBeGreaterThanOrEqual(4);
     expect(applyScene(added, added.scenes[0]).drums.find((d) => d.name === 'Kick')!.enabled).toBe(true);
   });
 });

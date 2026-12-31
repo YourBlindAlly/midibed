@@ -876,7 +876,7 @@ const baseState: Omit<BedState, 'scenes' | 'activeScene' | 'journeys' | 'activeJ
   loopMaster: 100,
   loopMatchVersion: 1,
   outputMode: 0,
-  chordLead: 0,
+  chordLead: 100,
   bassLead: 0,
   loopAutoNudge: true,
   filterMove: true,
@@ -884,7 +884,7 @@ const baseState: Omit<BedState, 'scenes' | 'activeScene' | 'journeys' | 'activeJ
   filterFocus: 0,
   filterGlide: 2,
   filterHold: false,
-  sceneChangeAt: 0,
+  sceneChangeAt: 1,
   nextSceneAhead: 2,
   midiControl: { enabled: true, channel: -1, map: '{}', double: '{}', doubleMs: 400, hold: '{}', holdMs: 700, releases: false, announceDevices: true },
   bassVoice: defaultBassVoice,
@@ -974,7 +974,7 @@ const baseState: Omit<BedState, 'scenes' | 'activeScene' | 'journeys' | 'activeJ
     // Moves AGAINST the bass and chord cutoff, so the whole mix does not brighten and darken together.
     { name: 'Drum cutoff', enabled: false, cc: 74, channel: 9, min: 40, max: 127, cycleBars: 10, looseness: 50, phase: 0, smoothBeats: 4, opposes: 0, opposeAmount: 70 },
   ],
-  fade: { cc: 11, droneIn: 40, droneOut: 20, padIn: 40, padOut: 20, drumIn: 20, drumOut: 20, drumsHard: true },
+  fade: { cc: 11, droneIn: 10, droneOut: 10, padIn: 20, padOut: 20, drumIn: 0, drumOut: 0, drumsHard: true },
   pad: {
     enabled: true,
     channel: 1,

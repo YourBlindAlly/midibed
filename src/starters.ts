@@ -116,7 +116,7 @@ function goWithGuitar(): Journey {
     // 3: Dm, C, G, G; the pad goes to a steady fifths drone and the bass goes steady too, together; the breakdown loses kick and snare.
     minorScene({ name: 'Dm, C, G', degrees: [4, 3, 7, 7], barsPerChord: 1, follow: true, drums: ['Kick', 'Snare', 'Hat', 'Tambourine'], snare: true, motion: motion(drumsRule(0, 8, 8, 1), rule(8, 8, 0), rule(8, 8, 0)) }),
     // 4: home to Am, with drums; the breathing takes all the drums out for a long stretch.
-    minorScene({ name: 'Home', degrees: [1], barsPerChord: 1, follow: false, drums: ['Kick', 'Snare', 'Hat', 'Tambourine'], snare: true, motion: motion(drumsRule(0, 8, 64, 0)) }),
+    minorScene({ name: 'Home', degrees: [1], barsPerChord: 1, follow: false, drums: ['Kick', 'Snare', 'Hat', 'Tambourine'], snare: true, motion: motion(drumsRule(4, 8, 16, 0)) }),
   ];
   return {
     ...captureJourney(defaultState),
@@ -141,9 +141,9 @@ function eAndC(): Journey {
     // 3: C, E, C, E one bar each (the flip-flop gets quicker); bass and pad go steady together; the breakdown loses kick and snare.
     minorScene({ ...e, name: 'C, E quick', degrees: [6, 1, 6, 1], colors: [0, 1, 0, 1], barsPerChord: 1, follow: true, drums: all, snare: true, motion: motion(drumsRule(0, 8, 8, 1), rule(8, 8, 0), rule(8, 8, 0)) }),
     // 4: home to a steady E major, with drums; the breathing takes all the drums out for a long stretch.
-    minorScene({ ...e, name: 'Home', degrees: [1], colors: [1], barsPerChord: 1, follow: false, drums: all, snare: true, motion: motion(drumsRule(0, 8, 64, 0)) }),
+    minorScene({ ...e, name: 'Home', degrees: [1], colors: [1], barsPerChord: 1, follow: false, drums: all, snare: true, motion: motion(drumsRule(4, 8, 16, 0)) }),
   ];
-  return { ...captureJourney(defaultState), name: 'E and C', root: 40, bpm: 85, activeScene: 0, scenes };
+  return { ...captureJourney(defaultState), name: 'E and C', root: 28, bpm: 85, activeScene: 0, scenes };
 }
 
 /**
@@ -173,7 +173,7 @@ function fluteGsharpB(): Journey {
     // 4: a sister progression G#m, E, B, F#; the pad and bass both go steady together now and then.
     minorScene({ name: 'G#m, E, B, F#', keyOffset: 0, mode: 5, degrees: [1, 6, 3, 7], barsPerChord: 2, follow: true, drums: groove, snare: false, drumOverrides: soft, motion: motion(drumsRule(0, 16, 8, 2), rule(16, 8, 0), rule(16, 8, 0)) }),
   ];
-  return { ...captureJourney(defaultState), name: 'Flute G# minor B', root: 44, bpm: 90, activeScene: 0, scenes };
+  return { ...captureJourney(defaultState), name: 'Flute G# minor B', root: 32, bpm: 90, activeScene: 0, scenes };
 }
 
 function fluteTwoChords(): Journey {
@@ -198,7 +198,7 @@ function fluteTwoChords(): Journey {
     // 4: C#m and G#m, back and forth, 2 bars each; the pad and bass go steady together now and then; the drum breakdown keeps the kick.
     minorScene({ name: 'C#m, G#m cycle', keyOffset: 0, mode: 5, degrees: [4, 1], barsPerChord: 2, follow: true, drums: groove, snare: false, drumOverrides: soft, motion: motion(drumsRule(0, 16, 8, 2), rule(16, 8, 0), rule(16, 8, 0)) }),
   ];
-  return { ...captureJourney(defaultState), name: 'Flute two-chord cycles', root: 44, bpm: 90, activeScene: 0, scenes };
+  return { ...captureJourney(defaultState), name: 'Flute two-chord cycles', root: 32, bpm: 90, activeScene: 0, scenes };
 }
 
 type ModalSpec = {
@@ -400,7 +400,65 @@ function handpanBright(): Journey {
   ], false);
 }
 
-export const STARTER_JOURNEYS: StarterJourney[] = [
+/** About how many bars a scene of a starter lasts before it moves on. */
+export const SCENE_BARS = 32;
+
+type Taste = {
+  /** Scenes (1 to 4) that get a snare, with any settings of its own. */
+  snare?: Record<number, Partial<DrumState>>;
+  /** Scenes that play straight although they have more than one chord. */
+  straight?: number[];
+  /** The order the scenes play in; default 1, 2, 3, 4. */
+  order?: number[];
+};
+
+/** Choices Rusty made for one starter (read from the settings backup of 2026-12-30). */
+const TASTE: Record<string, Taste> = {
+  'Go with Guitar': { snare: { 1: {} }, straight: [2, 3] },
+  'Flute G# minor B': { snare: { 2: {}, 3: {} }, order: [1, 4, 2, 3] },
+  'Flute two-chord cycles': { snare: { 3: {}, 4: {} }, order: [1, 3, 2, 4] },
+  'D is for Drift': { snare: { 1: { velocity: 35 } }, straight: [2, 3] },
+  'Handpan sweet': { snare: { 1: { velocity: 40 }, 4: {} }, straight: [2] },
+  'Handpan bright': { snare: { 1: { hits: 1, rotation: 8 }, 3: {} }, straight: [2], order: [1, 3, 2, 4] },
+};
+
+/**
+ * What Rusty kept changing in the starters, now done for all of them: a one-chord scene counts as an 8-bar phrase (with
+ * one bar, everything that happens "at the end of the progression" happened every bar) and plays straight; no built-in
+ * shaker or tambourine (the recorded loops do that); and a journey plays through its scenes by itself, about 32 bars
+ * each, and then ends. Only musical choices: he set the loudness on headphones, so levels wait for a loudspeaker.
+ */
+export function houseStyle(j: Journey): Journey {
+  const taste = TASTE[j.name] ?? {};
+  const order = taste.order ?? [1, 2, 3, 4];
+  const playsThrough = j.scenes.some((sc) => sc.advance.mode !== 0);
+  return {
+    ...j,
+    scenes: j.scenes.map((sc, i) => {
+      const n = i + 1;
+      const oneChord = sc.harmony.count === 1;
+      const barsPerChord = oneChord ? 8 : sc.harmony.barsPerChord;
+      const at = order.indexOf(n);
+      const last = at === order.length - 1;
+      return {
+        ...sc,
+        swing: oneChord || taste.straight?.includes(n) ? 0 : sc.swing,
+        harmony: { ...sc.harmony, barsPerChord },
+        advance: playsThrough
+          ? sc.advance
+          : { mode: last ? 4 : 2, count: Math.max(1, Math.round(SCENE_BARS / (barsPerChord * sc.harmony.count))), unit: 1, target: last ? 0 : order[at + 1] - 1 },
+        drums: sc.drums.map((d, k) => {
+          const name = defaultState.drums[k].name;
+          if (name === 'Shaker' || name === 'Tambourine') return { ...d, enabled: false };
+          if (name === 'Snare' && taste.snare?.[n]) return { ...d, ...taste.snare[n], enabled: true };
+          return d;
+        }),
+      };
+    }),
+  };
+}
+
+const STARTER_LIST: StarterJourney[] = [
   {
     name: 'Go with Guitar',
     about: '80 BPM in A minor. Scene 1 bass drone and one chord, drums after 16 bars. Scene 2 F, G, Am. Scene 3 Dm, C, G, G. Scene 4 home.',
@@ -482,6 +540,12 @@ export const STARTER_JOURNEYS: StarterJourney[] = [
     build: handpanBright,
   },
 ];
+
+export const STARTER_JOURNEYS: StarterJourney[] = STARTER_LIST.map((s) => ({
+  ...s,
+  about: /ends the piece/.test(s.about) ? s.about : `${s.about} It plays through its scenes by itself and then ends.`,
+  build: () => houseStyle(s.build()),
+}));
 
 const SHAKERZ_FOLDER = 'SHAKERZ flat FLAC 16 bit';
 const TAMBOREENE_FOLDER = 'TAMBOREENE flat FLAC 16 bit';

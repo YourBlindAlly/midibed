@@ -135,7 +135,7 @@ import { loadState, saveState } from './src/storage';
 import { BeatCounter } from './src/BeatCounter';
 import { Mandala } from './src/Mandala';
 import { Diamond, GreekKey, Octagon, fonts } from './src/theme';
-import { drumRings } from './src/rings';
+import { drumRings, partLook } from './src/rings';
 import { layoutFor } from './src/layout';
 import { focusSoon, makeReturnWatcher } from './src/focus';
 import { PHASE_NAMES } from './src/wander';
@@ -2292,7 +2292,21 @@ export default function App() {
               </View>
   );
 
-  const mandalaView = <Mandala patterns={drumRings(state)} playing={playing} bpm={state.bpm} size={mandala} />;
+  const mandalaView = (
+    <Mandala
+      patterns={drumRings(state)}
+      playing={playing}
+      bpm={state.bpm}
+      size={mandala}
+      bass={partLook(state.solo ? state.solo === 'bass' : state.drone.enabled, playing && motionNow.bass, state.motion.bass.kind)}
+      pad={partLook(state.solo ? state.solo === 'pad' : state.pad.enabled, playing && motionNow.pad, state.motion.pad.kind)}
+      chords={state.harmony.count}
+      barsPerChord={state.harmony.barsPerChord}
+      held={state.chordHold}
+      mode={state.harmony.mode}
+      keyNote={keyRoot(state)}
+    />
+  );
 
   return (
     <HelpContext.Provider value={{ notes: state.showNotes, hints: state.readHints }}>

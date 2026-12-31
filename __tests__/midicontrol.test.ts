@@ -113,7 +113,7 @@ describe('double presses and when scenes change', () => {
     expect([0, 1, 2].map(sc.nextSceneChangeAt)).toEqual([1, 2, 0]);
     expect(sc.sceneChangeWhen(0)).toBe('starts at the next bar');
     expect(sc.sceneChangeWhen(1)).toBe('starts at the end of the progression');
-    expect(defaultState.sceneChangeAt).toBe(0);
+    expect(defaultState.sceneChangeAt).toBe(1);
     expect(JSON.parse(toEngineJson({ ...defaultState, sceneChangeAt: 2 })).sceneChangeAt).toBe(2);
   });
 });

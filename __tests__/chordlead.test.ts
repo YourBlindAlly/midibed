@@ -6,14 +6,14 @@ const path = require('path');
 const swift = (f: string) => fs.readFileSync(path.join(process.cwd(), 'modules', 'midibed-engine', 'ios', f), 'utf8');
 
 describe('chord changes that start early, and the pad fade times', () => {
-  it('is off by default, kept when saved, and clamped to 0-1000 ms', () => {
-    expect(defaultState.chordLead).toBe(0);
+  it('is a tenth of a second by default, kept when saved, and clamped to 0-1000 ms', () => {
+    expect(defaultState.chordLead).toBe(100);
     expect(migrateState({ ...defaultState, chordLead: 250 }).chordLead).toBe(250);
     expect(migrateState({ ...defaultState, chordLead: 99999 }).chordLead).toBe(1000);
     expect(migrateState({ ...defaultState, chordLead: -5 }).chordLead).toBe(0);
     const old: any = { ...defaultState };
     delete old.chordLead;
-    expect(migrateState(old).chordLead).toBe(0);
+    expect(migrateState(old).chordLead).toBe(100);
   });
 
   it('has its own bass setting, off by default, kept when saved and clamped', () => {
@@ -27,8 +27,8 @@ describe('chord changes that start early, and the pad fade times', () => {
     expect(m.chordLead).toBe(200);
   });
 
-  it('keeps the pad swell at the original 900 and 1600 ms, and a preset does not change the times you chose', () => {
-    expect(defaultPadVoice.fadeIn).toBe(900);
+  it('starts with a quicker pad swell (350 ms) and the original 1600 ms release, and a preset does not change the times you chose', () => {
+    expect(defaultPadVoice.fadeIn).toBe(350);
     expect(defaultPadVoice.fadeOut).toBe(1600);
     expect(padVoiceValues({ ...defaultPadVoice, fadeIn: 300, fadeOut: 700 }).slice(7)).toEqual([0.3, 0.7]);
     expect(padVoiceValues({ ...defaultPadVoice, fadeIn: 1, fadeOut: 99999 }).slice(7)).toEqual([0.05, 4]);

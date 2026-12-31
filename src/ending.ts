@@ -27,7 +27,7 @@ export type EndingState = {
   noisePackGroup: string;
 };
 
-export const defaultEnding: EndingState = { style: 0, fade: 0, finalHit: true, noise: true, noiseShape: 3, noiseLevel: 60, holdBeats: 0, noiseSource: 0, noisePackId: '', noisePackGroup: '' };
+export const defaultEnding: EndingState = { style: 1, fade: 0, finalHit: true, noise: true, noiseShape: 3, noiseLevel: 60, holdBeats: 16, noiseSource: 0, noisePackId: '', noisePackGroup: '' };
 
 export const STOP_STYLE_NAMES = ['Stop now', 'End of this bar', 'End of the progression', 'End of the scene'];
 export const ENDING_FADE_NAMES = ['Cut on the bar line, notes ring out', 'Fade over the last bar', 'Fade over the last two bars'];

@@ -544,7 +544,7 @@ final class MidiBedTestSynth {
     fmParams.initialize(from: [0, 0.5, 0.8, 1, 1.5, 0, 0.5, 0.8, 1, 1.5], count: 10)
     fmVoiceParams.initialize(from: [0.7, 0.5, 0.5, 0.2, 0.8, 0, 0, -1], count: 8)
     keysParams.initialize(from: [0, 0.4, 0.2, 4.8, 1.0, 0.002, 0.6, 0.12], count: 8)
-    padParams.initialize(from: [0, 8.7, 0, 0, 1.5, 0.4, 0.3, 0.9, 1.6, 0], count: 10)
+    padParams.initialize(from: [0, 8.7, 0, 0, 1.5, 0.4, 0.3, 0.35, 1.6, 0], count: 10)
     flangeBuf.initialize(repeating: 0, count: 4096)
     expTarget = UnsafeMutablePointer<Float>.allocate(capacity: 16)
     expTarget.initialize(repeating: 1, count: 16)

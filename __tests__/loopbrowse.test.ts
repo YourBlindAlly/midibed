@@ -102,8 +102,8 @@ describe('lane breathing', () => {
 });
 
 describe('the last chord rings after the ending', () => {
-  it('is off by default and sent as beats', () => {
-    expect(defaultEnding.holdBeats).toBe(0);
+  it('is 16 beats by default and sent as beats', () => {
+    expect(defaultEnding.holdBeats).toBe(16);
     expect(JSON.parse(endingJson({ ...defaultEnding, style: 1, holdBeats: 8 })).holdBeats).toBe(8);
     expect(JSON.parse(endingJson({ ...defaultEnding, style: 1, holdBeats: 400 })).holdBeats).toBe(64);
   });

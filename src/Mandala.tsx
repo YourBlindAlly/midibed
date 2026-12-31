@@ -1,7 +1,8 @@
-import React, { memo, useEffect, useMemo, useRef } from 'react';
+import React, { memo, useEffect, useMemo, useRef, useState } from 'react';
 import { AccessibilityInfo, Animated, Easing, View } from 'react-native';
 import Svg, { Circle, Path, Rect } from 'react-native-svg';
-import { onBeat } from './engine';
+import { onBeat, onMotion } from './engine';
+import { type PartLook, breathAt, countBar, edgeMarks, flowerShape, markAt, newBarCount } from './rings';
 import { Diamond, colors } from './theme';
 
 /** One drum as a ring: its steps in order, true where it plays. */
@@ -35,11 +36,96 @@ function ringPaths(steps: Ring, radius: number, size: number): { hits: string; r
   return { hits, rests };
 }
 
+/** A flower of n petals: each runs from the star out to the given radius. */
+function petals(n: number, outer: number, turn: number, width: number): string {
+  const inner = 20;
+  const wide = (Math.PI / n) * width;
+  const mid = (inner + outer) / 2;
+  const at = (r: number, a: number) => `${(C + r * Math.cos(a)).toFixed(2)} ${(C + r * Math.sin(a)).toFixed(2)}`;
+  return Array.from({ length: n }, (_, i) => {
+    const a = (i / n) * Math.PI * 2 - Math.PI / 2 + (turn * Math.PI) / 180;
+    return `M${at(inner, a)}Q${at(mid, a - wide)} ${at(outer, a)}Q${at(mid, a + wide)} ${at(inner, a)}Z`;
+  }).join('');
+}
+
+const LOOKS: Record<PartLook, number> = { open: 1, folded: 0.55, gone: 0.12, off: 0 };
+const SMALL = 0.62;
+
+/** One held part as a flower that slowly opens and closes. Folded in or faint while the part is breathing. */
+const Flower = memo(function Flower({ look, breath, count, turn, width, outer, color, size, faint }: { look: PartLook; breath: Animated.Value; count: number; turn: number; width: number; outer: number; color: string; size: number; faint: boolean }) {
+  const shown = useRef(new Animated.Value(LOOKS[look])).current;
+  useEffect(() => {
+    const a = Animated.timing(shown, { toValue: LOOKS[look], duration: 1200, useNativeDriver: true });
+    a.start();
+    return () => a.stop();
+  }, [look, shown]);
+  const drawing = useMemo(
+    () => (
+      <Svg width={size} height={size} viewBox="0 0 200 200">
+        <Path d={petals(count, outer, turn, width)} fill={color} fillOpacity={0.14} stroke={color} strokeWidth={1.4} />
+      </Svg>
+    ),
+    [count, turn, width, outer, color, size],
+  );
+  const scale = breath.interpolate({ inputRange: [0, 1], outputRange: look === 'folded' ? [SMALL * 0.8, SMALL] : [SMALL, 1] });
+  return (
+    <Animated.View style={{ position: 'absolute', top: 0, left: 0, opacity: Animated.multiply(shown, faint ? 0.45 : 1), transform: [{ scale }] }}>{drawing}</Animated.View>
+  );
+});
+
+/** The chords (or the bars of a one-chord phrase) round the edge, the one playing now lit. */
+const EdgeMarks = memo(function EdgeMarks({ marks, lit, size }: { marks: number; lit: number; size: number }) {
+  return (
+    <Svg width={size} height={size} viewBox="0 0 200 200" style={{ position: 'absolute', top: 0, left: 0 }}>
+      {Array.from({ length: marks }, (_, i) => {
+        const { x, y } = stepPoint(i, marks, 95);
+        const s = i === lit ? 4.6 : 3;
+        return <Path key={i} d={`M${x - s} ${y}L${x} ${y - s}L${x + s} ${y}L${x} ${y + s}Z`} fill={i === lit ? colors.text : colors.line} />;
+      })}
+    </Svg>
+  );
+});
+
 /**
- * The drum patterns as rings around an eight-pointed star, with a diamond that goes round once a bar while playing.
+ * The bass and the pad as two flowers that open and close, the chords round the edge, and the drum patterns as rings around an eight-pointed star, with a diamond that goes round once a bar while playing.
  * Only for people who look: VoiceOver skips it, and it cannot be touched.
  */
-export const Mandala = memo(function Mandala({ patterns, playing, bpm, size }: { patterns: string; playing: boolean; bpm: number; size: number }) {
+type Props = { patterns: string; playing: boolean; bpm: number; size: number; bass: PartLook; pad: PartLook; chords: number; barsPerChord: number; held: boolean; mode: number; keyNote: number };
+
+export const Mandala = memo(function Mandala({ patterns, playing, bpm, size, bass, pad, chords, barsPerChord, held, mode, keyNote }: Props) {
+  const low = useRef(new Animated.Value(0.7)).current;
+  const high = useRef(new Animated.Value(0.7)).current;
+  const count = useRef(newBarCount());
+  const heldNow = useRef(held);
+  heldNow.current = held;
+  const [bars, setBars] = useState(0);
+  const edge = edgeMarks(chords, barsPerChord);
+  const shape = flowerShape(mode, keyNote, bpm);
+
+  useEffect(() => onMotion((e) => {
+    if (e.reason === 'reset') count.current = { ...count.current, fresh: true };
+  }), []);
+
+  useEffect(() => {
+    count.current = newBarCount();
+    setBars(0);
+    if (!playing) return;
+    const off = onBeat(({ bar, beat }) => {
+      count.current = countBar(count.current, bar, heldNow.current);
+      setBars(count.current.bars);
+      if (beat !== 1 || still.current) return;
+      // The flowers follow the running bar, so they keep breathing while a chord is held. The pad takes twice as long.
+      const breathe = (v: Animated.Value, cycle: number) =>
+        Animated.timing(v, { toValue: breathAt(bar, cycle), duration: 240000 / Math.max(20, bpm), easing: Easing.linear, useNativeDriver: true }).start();
+      breathe(low, 4);
+      breathe(high, 8);
+    });
+    return () => {
+      off();
+      for (const v of [low, high]) Animated.timing(v, { toValue: 0.7, duration: 1500, useNativeDriver: true }).start();
+    };
+  }, [playing, bpm, low, high]);
+
   const turn = useRef(new Animated.Value(0)).current;
   const still = useRef(false);
 
@@ -101,7 +187,10 @@ export const Mandala = memo(function Mandala({ patterns, playing, bpm, size }: {
       importantForAccessibility="no-hide-descendants"
       style={{ width: size, height: size, alignSelf: 'center', marginVertical: 8 }}
     >
-      {drawing}
+      <Flower look={pad} breath={high} count={shape.petals * 2} turn={shape.turn} width={shape.width} outer={90} color={colors.accent} size={size} faint={!!patterns} />
+      <Flower look={bass} breath={low} count={shape.petals} turn={shape.turn} width={shape.width} outer={66} color={colors.on} size={size} faint={!!patterns} />
+      <View style={{ position: 'absolute', top: 0, left: 0 }}>{drawing}</View>
+      <EdgeMarks marks={edge.marks} lit={playing ? markAt(bars, edge) : -1} size={size} />
       <Animated.View style={{ position: 'absolute', top: 0, left: 0, width: size, height: size, alignItems: 'center', transform: [{ rotate }] }}>
         <View style={{ marginTop: size * 0.025 - 7.1 }}>
           <Diamond size={10} color={colors.on} />

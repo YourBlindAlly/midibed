@@ -48,7 +48,7 @@ const RAW_PRESETS: { name: string; v: Omit<Settings, 'fadeIn' | 'fadeOut'> }[] =
 /** Every preset keeps the pad's original swell (900 ms in, 1600 ms out): the fades are set separately. */
 export const PAD_PRESETS: { name: string; v: Settings }[] = RAW_PRESETS.map((p) => ({ name: p.name, v: { ...p.v, fadeIn: 900, fadeOut: 1600 } }));
 
-export const defaultPadVoice: PadVoiceState = { preset: 1, ...PAD_PRESETS[1].v };
+export const defaultPadVoice: PadVoiceState = { preset: 1, ...PAD_PRESETS[1].v, fadeIn: 350 };
 
 const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, Number.isFinite(v) ? v : lo));
 
