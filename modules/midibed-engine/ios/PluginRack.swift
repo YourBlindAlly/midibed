@@ -12,11 +12,16 @@ import os
 //   PluginFeed  carries the notes. The engine posts them with the time they should be heard; just before each slice of
 //               sound is made, the audio thread hands over the ones that fall inside it, at their place in the slice.
 //   PluginRack  finds, loads, joins and drives the plugins. Main thread only.
+//
+// A part's sound: its instrument, its strip (fades), its effects in order, its way out (level), the bus. Fades come before
+// the effects so that echoes ring on when a part goes quiet; the level comes after them.
 
 /// The parts, in the order the JS side numbers them (src/plugins.ts PLUGIN_PARTS).
 enum PluginPart {
   static let bass = 0, pad = 1, keys = 2, dancer = 3, weave1 = 4, weave2 = 5, drums = 6
   static let count = 7
+  /// Effects have places of their own: this and up (src/plugins.ts EFFECT_PLACE).
+  static let effects = 1000
 }
 
 final class PluginFeed {
@@ -44,10 +49,14 @@ final class PluginFeed {
   var channel = [UInt8](repeating: 0, count: PluginPart.count)
   /// The output's sample rate, for placing a note inside a slice.
   var rate: Double = 48000
+  /// The tempo, for effects that keep time (a synced delay). Fixed memory: the audio thread reads it.
+  let tempo: UnsafeMutablePointer<Double>
   private unowned let synth: MidiBedTestSynth
 
   init(synth: MidiBedTestSynth) {
     self.synth = synth
+    tempo = UnsafeMutablePointer<Double>.allocate(capacity: 1)
+    tempo.initialize(to: 90)
     list = UnsafeMutablePointer<Event>.allocate(capacity: capacity)
     list.initialize(repeating: Event(), count: capacity)
     blocks = UnsafeMutablePointer<AUScheduleMIDIEventBlock?>.allocate(capacity: PluginPart.count)
@@ -62,6 +71,7 @@ final class PluginFeed {
     blocks.deinitialize(count: PluginPart.count)
     blocks.deallocate()
     list.deallocate()
+    tempo.deallocate()
     lock.deallocate()
     bytes.deallocate()
   }
@@ -166,6 +176,9 @@ final class PluginRack {
     var soundId: String
     var sound: String?
     var channel: Int? = nil
+    /// For an effect: the part it belongs to, and whether it is switched on. Effects are in the order they are listed.
+    var host: Int? = nil
+    var on: Bool? = nil
   }
 
   private final class Loaded {
@@ -195,7 +208,11 @@ final class PluginRack {
   private var current: [Int: Loaded] = [:]
   private var coming: [Int: Loaded] = [:]
   private var target: [Wanted] = []
+  /// What was asked for when `current` took over: `target` may already be the next journey's.
+  private var live: [Wanted] = []
   private var strips: [Int: AVAudioMixerNode] = [:]
+  private var outs: [Int: AVAudioMixerNode] = [:]
+  private var chains: [Int: [AVAudioUnit]] = [:]
   /// Every plugin goes through here, so mono and one-side output (his VoiceOver monitor) hold for them too.
   private var bus: AVAudioMixerNode?
   private var outputMode = 0
@@ -221,7 +238,10 @@ final class PluginRack {
       else { return }
       self.pull(l, part)
       l.trouble = true
-      self.tell(part, "\(l.w.name) stopped working. The built-in sound is playing instead. Use Restart the plugin to try again.")
+      if let host = l.w.host { self.link(host) }
+      self.tell(part, l.w.host == nil
+        ? "\(l.w.name) stopped working. The built-in sound is playing instead. Use Restart the plugin to try again."
+        : "\(l.w.name) stopped working. The part plays on without it. Use Restart the plugin to try again.")
     }
     nc.addObserver(forName: .AVAudioEngineConfigurationChange, object: nil, queue: .main) { [weak self] _ in
       self?.readRate()
@@ -232,20 +252,34 @@ final class PluginRack {
 
   /// Every instrument plugin on the device, apart from Apple's own bare parts. Looking can be slow.
   static func find(_ done: @escaping ([[String: Any]]) -> Void) {
+    DispatchQueue.global(qos: .userInitiated).async { done(others([kAudioUnitType_MusicDevice])) }
+  }
+  /// Apple's effects first, which are on every iPhone and iPad, then the ones from other makers.
+  static func findEffects(_ done: @escaping ([[String: Any]]) -> Void) {
     DispatchQueue.global(qos: .userInitiated).async {
-      let any = AudioComponentDescription(
-        componentType: kAudioUnitType_MusicDevice, componentSubType: 0, componentManufacturer: 0, componentFlags: 0, componentFlagsMask: 0)
-      let all = AVAudioUnitComponentManager.shared().components(matching: any)
-        .filter { $0.audioComponentDescription.componentManufacturer != kAudioUnitManufacturer_Apple }
-        .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
-        .map { c -> [String: Any] in
-          let d = c.audioComponentDescription
-          return [
-            "type": Double(d.componentType), "kind": Double(d.componentSubType), "maker": Double(d.componentManufacturer),
-            "name": c.name, "makerName": c.manufacturerName,
-          ]
-        }
-      done(all)
+      let own = ownEffects.map { row(kAudioUnitType_Effect, $0.kind, kAudioUnitManufacturer_Apple, $0.name, "Apple") }
+      done(own + others([kAudioUnitType_Effect, kAudioUnitType_MusicEffect]))
+    }
+  }
+  private static let ownEffects: [(kind: UInt32, name: String)] = [
+    (kAudioUnitSubType_Reverb2, "Reverb"), (kAudioUnitSubType_Delay, "Delay"), (kAudioUnitSubType_LowPassFilter, "Low pass filter"),
+    (kAudioUnitSubType_HighPassFilter, "High pass filter"), (kAudioUnitSubType_LowShelfFilter, "Bass"),
+    (kAudioUnitSubType_HighShelfFilter, "Treble"), (kAudioUnitSubType_ParametricEQ, "EQ, one band"),
+    (kAudioUnitSubType_DynamicsProcessor, "Compressor"), (kAudioUnitSubType_Distortion, "Distortion"),
+  ]
+  private static func row(_ type: UInt32, _ kind: UInt32, _ maker: UInt32, _ name: String, _ makerName: String) -> [String: Any] {
+    ["type": Double(type), "kind": Double(kind), "maker": Double(maker), "name": name, "makerName": makerName]
+  }
+  private static func others(_ types: [UInt32]) -> [[String: Any]] {
+    types.flatMap { type in
+      AVAudioUnitComponentManager.shared().components(matching: AudioComponentDescription(
+        componentType: type, componentSubType: 0, componentManufacturer: 0, componentFlags: 0, componentFlagsMask: 0))
+    }
+    .filter { $0.audioComponentDescription.componentManufacturer != kAudioUnitManufacturer_Apple }
+    .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+    .map { c in
+      let d = c.audioComponentDescription
+      return row(d.componentType, d.componentSubType, d.componentManufacturer, c.name, c.manufacturerName)
     }
   }
 
@@ -253,8 +287,11 @@ final class PluginRack {
 
   /// Get these plugins ready without touching what is playing now.
   func prepare(_ list: [Wanted]) {
-    target = list.filter { $0.part >= 0 && $0.part < PluginPart.count }
-    for part in 0..<PluginPart.count {
+    target = list.filter { w in
+      if let host = w.host { return w.part >= PluginPart.effects && host >= 0 && host < PluginPart.count }
+      return w.part >= 0 && w.part < PluginPart.count
+    }
+    for part in Set(target.map(\.part)).union(coming.keys) {
       guard let w = target.first(where: { $0.part == part }), !keeps(part, w) else {
         coming[part] = nil
         continue
@@ -267,7 +304,7 @@ final class PluginRack {
 
   private func tellSoon() {
     var ready = Set<Int>(), changed = Set<Int>()
-    for w in target {
+    for w in target where w.host == nil {
       if let c = coming[w.part] {
         if c.unit != nil, !c.trouble {
           ready.insert(w.part)
@@ -290,9 +327,12 @@ final class PluginRack {
   /// What was got ready takes over. `told`: the engine has already changed over (see `onSoon`), so a plugin giving way
   /// to one that is loaded is not reported as gone.
   func commit(told: Bool = false) {
-    for part in 0..<PluginPart.count {
+    live = target
+    var hosts = Set<Int>()
+    // Effects first, so that a new instrument is joined with them in place.
+    for part in Set(current.keys).union(target.map(\.part)).sorted(by: >) {
       let w = target.first { $0.part == part }
-      if w == nil, current[part] == nil { continue }
+      for host in [w?.host, current[part]?.w.host] { if let host { hosts.insert(host) } }
       if let w, let l = current[part], keeps(part, w) {
         l.w = w
         if w.soundId != l.soundId, let text = w.sound, let d = Data(base64Encoded: text) {
@@ -306,31 +346,38 @@ final class PluginRack {
       if let old = current[part] { pull(old, part, quiet: told && coming[part]?.unit != nil) }
       current[part] = coming[part]
       coming[part] = nil
-      if current[part] != nil { join(part) }
+      if part < PluginPart.count, current[part] != nil { join(part) }
       tell(part)
     }
+    for host in hosts { link(host) }
   }
 
   private func load(_ w: Wanted, _ part: Int) -> Loaded {
     let l = Loaded(w)
     let what = AudioComponentDescription(
       componentType: w.type, componentSubType: w.kind, componentManufacturer: w.maker, componentFlags: 0, componentFlagsMask: 0)
-    AVAudioUnit.instantiate(with: what, options: .loadOutOfProcess) { [weak self] unit, _ in
+    // Apple's own effects are part of iOS and have no process of their own to run in.
+    let own = w.maker == kAudioUnitManufacturer_Apple
+    AVAudioUnit.instantiate(with: what, options: own ? [] : .loadOutOfProcess) { [weak self] unit, _ in
       DispatchQueue.main.async {
         // Something else may have been chosen while it was loading.
         guard let self, self.current[part] === l || self.coming[part] === l else { return }
         if let unit {
           l.unit = unit
+          if w.host != nil {
+            self.keepTime(unit.auAudioUnit)
+            if own, l.data == nil { Self.soften(unit, w.kind) }
+          }
           self.give(l)
           if self.current[part] === l {
-            self.join(part)
+            if let host = w.host { self.link(host) } else { self.join(part) }
             self.tell(part)
           } else {
             self.tellSoon()
           }
         } else {
           l.trouble = true
-          l.message = "\(w.name) could not be loaded. Check that its app is still on this device."
+          l.message = own ? "\(w.name) could not be loaded." : "\(w.name) could not be loaded. Check that its app is still on this device."
           if self.current[part] === l { self.tell(part) }
         }
       }
@@ -338,10 +385,40 @@ final class PluginRack {
     return l
   }
 
+  /// Tells an effect the tempo, and a beat that runs on steadily at it.
+  private func keepTime(_ au: AUAudioUnit) {
+    let tempo = feed.tempo
+    au.musicalContextBlock = { bpm, top, bottom, beat, _, bar in
+      let now = AVAudioTime.seconds(forHostTime: mach_absolute_time()) * tempo.pointee / 60
+      bpm?.pointee = tempo.pointee
+      top?.pointee = 4
+      bottom?.pointee = 4
+      beat?.pointee = now
+      bar?.pointee = (now / 4).rounded(.down) * 4
+      return true
+    }
+  }
+
+  /// Some of Apple's effects start out drastic, such as a reverb with none of the plain sound left in it.
+  private static func soften(_ unit: AVAudioUnit, _ kind: UInt32) {
+    func set(_ which: AudioUnitParameterID, _ value: Float) { AudioUnitSetParameter(unit.audioUnit, which, kAudioUnitScope_Global, 0, value, 0) }
+    switch kind {
+    case kAudioUnitSubType_Reverb2: set(kReverb2Param_DryWetMix, 30)
+    case kAudioUnitSubType_Delay: set(kDelayParam_WetDryMix, 25)
+    case kAudioUnitSubType_Distortion: set(kDistortionParam_FinalMix, 20)
+    case kAudioUnitSubType_HighPassFilter: set(kHipassParam_CutoffFrequency, 100)
+    default: break
+    }
+  }
+
+  /// All notes off: echoes and reverbs stop at once too.
+  func hush() { for l in current.values where l.w.host != nil { l.unit?.auAudioUnit.reset() } }
+
   /// Tries again with a part's plugin that failed, or that is misbehaving.
   func restart(_ part: Int) {
     guard let l = current[part] else { return }
     pull(l, part)
+    if let host = l.w.host { link(host) }
     var w = l.w
     w.soundId = l.soundId
     w.sound = l.data?.base64EncodedString()
@@ -358,13 +435,19 @@ final class PluginRack {
     engine = new
     bus = nil
     strips = [:]
+    outs = [:]
+    chains = [:]
     if let output = new.outputNode.audioUnit {
       AudioUnitAddRenderNotify(output, feedBeforeRender, Unmanaged.passUnretained(feed).toOpaque())
     } else {
       NSLog("PluginRack: the output has no audio unit, so plugins get no notes")
     }
     readRate()
-    if again { for part in current.keys { restart(part) } } else { for part in current.keys { join(part) } }
+    if again {
+      for part in Array(current.keys) { restart(part) }
+    } else {
+      for part in Array(current.keys) where part < PluginPart.count { join(part) }
+    }
   }
 
   private func readRate() {
@@ -399,24 +482,62 @@ final class PluginRack {
       tell(part, "\(l.w.name) does not take notes, so it cannot play this part.")
       return
     }
-    // Join from the plugin towards the output, the output last. While the sound is running, a mixer joined with nothing
-    // playing into it is left asleep, and so is whatever is joined to it later: the plugin says it is ready and is never
-    // asked for any sound (build 36; found with tools/plugin-probe).
-    let first = !current.values.contains { $0.joined }
-    let strip = strips[part] ?? AVAudioMixerNode()
-    let bus = self.bus ?? AVAudioMixerNode()
-    if strip.engine == nil { engine.attach(strip) } else { engine.disconnectNodeOutput(strip) }
-    if bus.engine == nil { engine.attach(bus) } else if first { engine.disconnectNodeOutput(bus) }
-    strips[part] = strip
-    self.bus = bus
-    engine.attach(unit)
-    engine.connect(unit, to: strip, format: format)
-    engine.connect(strip, to: bus, format: f.stereo)
-    if first { connectBus() }
+    link(part, joining: (unit, format))
     l.joined = true
-    setVolume(part)
     feed.setBlock(part, block)
     onReady?(part, true)
+  }
+
+  /// Joins a part's strip, its effects that are on, and its way out, where that is not yet how they are joined. With
+  /// `joining`, a new instrument goes in front.
+  ///
+  /// Always from the plugin towards the output, the output last. While the sound is running, a mixer joined with nothing
+  /// playing into it is left asleep, and so is whatever is joined to it later: the plugin says it is ready and is never
+  /// asked for any sound (build 36; found with tools/plugin-probe).
+  private func link(_ part: Int, joining: (unit: AVAudioUnit, format: AVAudioFormat)? = nil) {
+    guard let engine, joining != nil || current[part]?.joined == true, let f = formats(engine) else { return }
+    var chain: [AVAudioUnit] = []
+    for w in live where w.host == part && w.on != false {
+      guard let e = current[w.part], !e.trouble, let unit = e.unit else { continue }
+      guard Self.takes(f.stereo, unit.auAudioUnit) else {
+        e.trouble = true
+        tell(w.part, "\(e.w.name) cannot be used here, because it does not work in stereo.")
+        continue
+      }
+      chain.append(unit)
+    }
+    let old = chains[part] ?? []
+    guard joining != nil || !chain.elementsEqual(old, by: { $0 === $1 }) else { return }
+    let first = !current.contains { $0.key < PluginPart.count && $0.key != part && $0.value.joined }
+    let strip = strips[part] ?? AVAudioMixerNode()
+    let out = outs[part] ?? AVAudioMixerNode()
+    let bus = self.bus ?? AVAudioMixerNode()
+    // Undo the old run, leaving out what has gone already, and make the new one.
+    for node in [strip, out] + (first ? [bus] : []) where node.engine === engine { engine.disconnectNodeOutput(node) }
+    for unit in old where unit.engine === engine {
+      engine.disconnectNodeOutput(unit)
+      if !chain.contains(where: { $0 === unit }) { engine.detach(unit) }
+    }
+    for node in [strip, out, bus] + chain as [AVAudioNode] where node.engine !== engine { engine.attach(node) }
+    strips[part] = strip
+    outs[part] = out
+    self.bus = bus
+    chains[part] = chain
+    if let joining {
+      engine.attach(joining.unit)
+      engine.connect(joining.unit, to: strip, format: joining.format)
+    }
+    let run = [strip] + chain + [out, bus] as [AVAudioNode]
+    for (from, to) in zip(run, run.dropFirst()) { engine.connect(from, to: to, format: f.stereo) }
+    if first { connectBus() }
+    setVolume(part)
+  }
+
+  /// Asks first, because joining an effect to a sound it cannot take closes the whole app.
+  private static func takes(_ format: AVAudioFormat, _ au: AUAudioUnit) -> Bool {
+    guard au.inputBusses.count > 0, au.outputBusses.count > 0 else { return false }
+    if au.renderResourcesAllocated { return true }
+    return (try? au.inputBusses[0].setFormat(format)) != nil && (try? au.outputBusses[0].setFormat(format)) != nil
   }
 
   /// 0 stereo, 1 mono both sides, 2 mono left only, 3 mono right only: the same as the built-in sound's setting.
@@ -456,7 +577,10 @@ final class PluginRack {
     fade[part] = max(0, min(1, value))
     setVolume(part)
   }
-  private func setVolume(_ part: Int) { strips[part]?.outputVolume = level[part] * fade[part] }
+  private func setVolume(_ part: Int) {
+    strips[part]?.outputVolume = fade[part]
+    outs[part]?.outputVolume = level[part]
+  }
 
   // MARK: its sound
 
@@ -483,7 +607,7 @@ final class PluginRack {
 
   private func stateText(_ part: Int) -> String {
     guard let l = current[part] else { return "none" }
-    return l.trouble ? "trouble" : l.joined ? "ready" : "loading"
+    return l.trouble ? "trouble" : l.joined || (l.w.host != nil && l.unit != nil) ? "ready" : "loading"
   }
 
   private func tell(_ part: Int, _ text: String? = nil) {

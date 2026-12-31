@@ -48,6 +48,7 @@ type Native = {
   networkInfo(): { enabled: boolean; name: string; port: number; connections: number };
   sendNote(channel: number, note: number, velocity: number, durationMs: number, part: number): void;
   findPlugins(): Promise<PluginChoice[]>;
+  findEffects(): Promise<PluginChoice[]>;
   setPlugins(json: string): void;
   setPluginLevel(part: number, level: number): void;
   restartPlugin(part: number): void;
@@ -327,6 +328,7 @@ export const engine = {
     native?.sendNote(channel, note, velocity, durationMs, part),
   // Plugins (src/plugins.ts, PluginRack.swift)
   findPlugins: async (): Promise<PluginChoice[]> => (native ? native.findPlugins() : []),
+  findEffects: async (): Promise<PluginChoice[]> => (native ? native.findEffects() : []),
   setPlugins: (json: string) => native?.setPlugins(json),
   setPluginLevel: (part: number, level: number) => native?.setPluginLevel(part, level),
   restartPlugin: (part: number) => native?.restartPlugin(part),

@@ -14,7 +14,7 @@ var order = [String]()
 func mark(_ s: String) { if order.count < 40 { order.append(s) } }
 var lastStatus: UInt8 = 0
 var controls = [(UInt8, UInt8)]()
-var onAt = 0.0, postedAt = 0.0
+var offAt = 0.0, onAt = 0.0, postedAt = 0.0
 
 final class Tone: AUAudioUnit {
   var bus: AUAudioUnitBus!; var arr: AUAudioUnitBusArray!
@@ -37,7 +37,7 @@ final class Tone: AUAudioUnit {
           lastStatus = m.data.0
           if m.data.0 & 0xF0 == 0xB0 { controls.append((m.data.1, m.data.2)) }
           if m.data.0 & 0xF0 == 0x90 { on = true; onsSeen += 1; onAt = ProcessInfo.processInfo.systemUptime }
-          if m.data.0 & 0xF0 == 0x80 { on = false }
+          if m.data.0 & 0xF0 == 0x80 { on = false; offAt = ProcessInfo.processInfo.systemUptime }
         } else { print("other event type", p.pointee.head.eventType.rawValue) }
         e = UnsafePointer(p.pointee.head.next)
       }
@@ -47,6 +47,36 @@ final class Tone: AUAudioUnit {
         for b in l { b.mData?.assumingMemoryBound(to: Float.self)[i] = on ? 0.5 * sinf(ph) : 0 }
       }
       return noErr
+    }
+  }
+}
+/// An effect that lets a tenth through, so it can be heard whether the sound goes by way of it.
+var tempoSeen = 0.0, effectRenders = 0
+final class Tenth: AUAudioUnit {
+  var i: AUAudioUnitBusArray!; var o: AUAudioUnitBusArray!
+  override init(componentDescription d: AudioComponentDescription, options: AudioComponentInstantiationOptions = []) throws {
+    try super.init(componentDescription: d, options: options)
+    let f = AVAudioFormat(standardFormatWithSampleRate: 44100, channels: 2)!
+    i = AUAudioUnitBusArray(audioUnit: self, busType: .input, busses: [try AUAudioUnitBus(format: f)])
+    o = AUAudioUnitBusArray(audioUnit: self, busType: .output, busses: [try AUAudioUnitBus(format: f)]); maximumFramesToRender = 4096
+  }
+  override var inputBusses: AUAudioUnitBusArray { i }
+  override var outputBusses: AUAudioUnitBusArray { o }
+  var room = [UnsafeMutablePointer<Float>]()
+  override func allocateRenderResources() throws {
+    try super.allocateRenderResources()
+    if room.isEmpty { room = (0..<2).map { _ in .allocate(capacity: 4096) } }
+  }
+  override var internalRenderBlock: AUInternalRenderBlock {
+    { [unowned self] flags, stamp, frames, _, out, _, pull in
+      effectRenders += 1
+      var bpm = 0.0
+      if let c = self.musicalContextBlock, c(&bpm, nil, nil, nil, nil, nil) { tempoSeen = bpm }
+      let l = UnsafeMutableAudioBufferListPointer(out)
+      for (k, _) in l.enumerated() where l[k].mData == nil { l[k].mData = UnsafeMutableRawPointer(self.room[k]) }
+      let r = pull?(flags, stamp, frames, 0, out) ?? noErr
+      for b in l { if let p = b.mData?.assumingMemoryBound(to: Float.self) { for n in 0..<Int(frames) { p[n] *= 0.1 } } }
+      return r
     }
   }
 }
@@ -90,12 +120,14 @@ func want(_ part: Int, _ k: UInt32) -> PluginRack.Wanted { .init(part: part, typ
 func set(_ list: [PluginRack.Wanted]) { rack.prepare(list); rack.commit(); wait(1) }
 /// Plays one note on a part and says whether it was heard, and whether it stopped again.
 func hear(_ what: String, _ part: Int, _ expected: Bool = true, side: Int = 0) {
-  (peak, left, right) = (0, 0, 0); onAt = 0; postedAt = ProcessInfo.processInfo.systemUptime
+  (peak, left, right) = (0, 0, 0); onAt = 0; offAt = 0; postedAt = ProcessInfo.processInfo.systemUptime
   feed.post(part: part, status: 0x90, d1: 60, d2: 100, at: postedAt + 0.1); feed.post(part: part, status: 0x80, d1: 60, d2: 0, at: postedAt + 0.4)
-  wait(0.7); let loud = peak, l = left, r = right; (peak, left, right) = (0, 0, 0); wait(0.4)
-  let ok = (loud > 0.05) == expected && peak < 0.01 && (side != 2 || r < 0.01) && (side != 3 || l < 0.01)
+  // The listening is done on another thread, which a busy machine can hold up, so when it stopped is also measured.
+  wait(0.9); let loud = peak, l = left, r = right; (peak, left, right) = (0, 0, 0); wait(0.4)
+  let offLate = offAt > 0 ? (offAt - postedAt - 0.4) * 1000 : (expected ? 9999 : 0)
+  let ok = (loud > 0.05) == expected && peak < 0.01 && offLate < 60 && (side != 2 || r < 0.01) && (side != 3 || l < 0.01)
   if !ok { failed += 1 }
-  print(ok ? "OK  " : "FAIL", what, "| part", part, "left", l, "right", r, "after its end", peak, "late ms", onAt > 0 ? ((onAt - postedAt - 0.1) * 1000).rounded() : -1)
+  print(ok ? "OK  " : "FAIL", what, "| part", part, "left", l, "right", r, "after its end", peak, "late ms", onAt > 0 ? ((onAt - postedAt - 0.1) * 1000).rounded() : -1, "stopped late ms", offLate.rounded())
 }
 wait(0.5)
 for p in 0..<7 { rack.setLevel(p, 0.8) }
@@ -114,6 +146,40 @@ func check(_ what: String, _ ok: Bool, _ detail: String) { if !ok { failed += 1 
 check("the plugin got channel 10", lastStatus == 0x89, String(lastStatus, radix: 16))
 feed.post(part: 2, status: 0xB0, d1: 102, d2: 2, at: 0); wait(0.3)
 check("a control change arrives", controls.contains { $0.0 == 102 && $0.1 == 2 } && lastStatus == 0xB9, "\(controls)")
+// Effects: the plugin alone is about 0.4 here, by way of Tenth about 0.04.
+let tenth: UInt32 = 0x746e7468
+AUAudioUnit.registerSubclass(Tenth.self, as: AudioComponentDescription(componentType: kAudioUnitType_Effect, componentSubType: tenth, componentManufacturer: maker, componentFlags: 0, componentFlagsMask: 0), name: "Probe: Tenth", version: 1)
+func fx(_ place: Int, _ host: Int, _ k: UInt32 = 0x746e7468, _ m: UInt32 = 0x50726f62, on: Bool = true) -> PluginRack.Wanted {
+  .init(part: place, type: kAudioUnitType_Effect, kind: k, maker: m, name: "Effect", soundId: "", sound: nil, host: host, on: on)
+}
+func loud(_ what: String, _ part: Int, _ range: ClosedRange<Float>) {
+  (peak, left, right) = (0, 0, 0); let t = ProcessInfo.processInfo.systemUptime
+  feed.post(part: part, status: 0x90, d1: 60, d2: 100, at: t + 0.1); feed.post(part: part, status: 0x80, d1: 60, d2: 0, at: t + 0.4)
+  wait(0.7); check(what, range.contains(peak), "peak \(peak)"); wait(0.3)
+}
+let full: ClosedRange<Float> = 0.2...0.9, less: ClosedRange<Float> = 0.02...0.09, least: ClosedRange<Float> = 0.002...0.009
+feed.tempo.pointee = 77
+set([want(1, kind), want(2, otherKind)]); loud("no effect", 1, full)
+set([want(1, kind), fx(1016, 1), want(2, otherKind)]); loud("an effect is added", 1, less); loud("not on the other part", 2, full)
+check("it is told the tempo", tempoSeen == 77, "\(tempoSeen)")
+set([want(1, kind), fx(1016, 1), fx(1017, 1), want(2, otherKind)]); loud("two in a row", 1, least)
+set([want(1, kind), fx(1016, 1, on: false), fx(1017, 1), want(2, otherKind)]); loud("one switched off", 1, less)
+set([want(1, otherKind), fx(1016, 1), fx(1017, 1, on: false)]); loud("a different instrument keeps them", 1, less); 
+rack.restart(1016); wait(1); loud("after restarting the effect", 1, less)
+rack.restart(1); wait(1); loud("after restarting the instrument", 1, less)
+set([want(1, otherKind)]); loud("all taken off", 1, full)
+let apple = kAudioUnitManufacturer_Apple
+for (name, k) in [("reverb", kAudioUnitSubType_Reverb2), ("delay", kAudioUnitSubType_Delay), ("low pass", kAudioUnitSubType_LowPassFilter), ("high pass", kAudioUnitSubType_HighPassFilter), ("low shelf", kAudioUnitSubType_LowShelfFilter), ("high shelf", kAudioUnitSubType_HighShelfFilter), ("one band EQ", kAudioUnitSubType_ParametricEQ), ("compressor", kAudioUnitSubType_DynamicsProcessor), ("distortion", kAudioUnitSubType_Distortion)] {
+  set([want(1, otherKind), fx(1016, 1, k, apple)]); loud("Apple's \(name)", 1, 0.05...1.5)
+  let i = rack.info(1016, from: 0, count: 20)
+  check("its controls can be read", (i["controlCount"] as? Int ?? 0) > 0, "\(i["controlCount"] ?? 0) controls, \(i["presetCount"] ?? 0) presets")
+}
+set([want(1, otherKind), fx(1016, 1, kAudioUnitSubType_Delay, apple)])
+feed.post(part: 1, status: 0x90, d1: 60, d2: 100, at: 0); wait(0.3); feed.post(part: 1, status: 0x80, d1: 60, d2: 0, at: 0); wait(0.2)
+rack.setFade(1, 0); wait(0.1); peak = 0; wait(1); check("an echo rings on when the part has faded out", peak > 0.01, "peak \(peak)")
+rack.hush(); wait(0.3); peak = 0; wait(1); check("all notes off stops it", peak < 0.01, "peak \(peak)"); rack.setFade(1, 1)
+set([]); set([fx(1016, 1)]); set([want(1, kind), fx(1016, 1)]); loud("the effect was there first", 1, less)
+set([want(1, kind)]); feed.channel[2] = 0
 let runs = PlayerBreath.runs([[0, 2, 60, 80], [2, 4, 62, 80], [8, 1, 64, 80]])
 check("breaths split at rests", runs.count == 2 && runs[0] == (0, 6) && runs[1] == (8, 9), "\(runs)")
 let long = stride(from: 0.0, through: 1.0, by: 0.05).map { PlayerBreath.value($0, seconds: 3, amount: 1) }

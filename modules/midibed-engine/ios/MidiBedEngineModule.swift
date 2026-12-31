@@ -54,6 +54,10 @@ public class MidiBedEngineModule: Module {
       PluginRack.find { promise.resolve($0) }
     }
 
+    AsyncFunction("findEffects") { (promise: Promise) in
+      PluginRack.findEffects { promise.resolve($0) }
+    }
+
     Function("setPlugins") { (json: String) in
       self.engine.setPlugins(json: json)
     }

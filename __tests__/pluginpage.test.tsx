@@ -58,7 +58,7 @@ test('with no plugin it says the built-in sound plays, and a double tap uses the
 });
 
 test('the plugin in use keeps its sound when double tapped, and None takes it off', async () => {
-  const { all, node } = draw({ slot: { ...piano, soundId: 'x', level: 80, channel: 0 }, news: { part: 2, state: 'ready', name: 'Piano' } });
+  const { all, node } = draw({ slot: { ...piano, soundId: 'x', level: 80, channel: 0, effects: [] }, news: { part: 2, state: 'ready', name: 'Piano' } });
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   let r: any;
   await act(async () => { r = renderer.create(node); });
@@ -71,7 +71,7 @@ test('the plugin in use keeps its sound when double tapped, and None takes it of
 });
 
 test('presets and controls speak what the plugin answers, and ask for a save', async () => {
-  const slot = { ...piano, soundId: '', level: 80, channel: 0 };
+  const slot = { ...piano, soundId: '', level: 80, channel: 0, effects: [] };
   const { all, node } = draw({ slot, news: { part: 2, state: 'ready', name: 'Piano' } });
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   let r: any;
@@ -87,7 +87,7 @@ test('presets and controls speak what the plugin answers, and ask for a save', a
 });
 
 test('trouble is explained', async () => {
-  const { node } = draw({ slot: { ...piano, soundId: '', level: 80, channel: 0 }, news: { part: 2, state: 'trouble', name: 'Piano', message: 'Piano stopped working.' } });
+  const { node } = draw({ slot: { ...piano, soundId: '', level: 80, channel: 0, effects: [] }, news: { part: 2, state: 'trouble', name: 'Piano', message: 'Piano stopped working.' } });
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   let r: any;
   await act(async () => { r = renderer.create(node); });
@@ -96,7 +96,7 @@ test('trouble is explained', async () => {
 });
 
 test('the test sound plays on a flick and on a double tap', async () => {
-  const { all, node } = draw({ slot: { ...piano, soundId: '', level: 80, channel: 0 }, news: { part: 2, state: 'ready', name: 'Piano' } });
+  const { all, node } = draw({ slot: { ...piano, soundId: '', level: 80, channel: 0, effects: [] }, news: { part: 2, state: 'ready', name: 'Piano' } });
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   let r: any;
   await act(async () => { r = renderer.create(node); });
@@ -109,7 +109,7 @@ test('the test sound plays on a flick and on a double tap', async () => {
 
 test('a Lumbeat drummer gets its mode control, and each flick sends the next value', async () => {
   const pop = { ...piano, name: 'Pop Drummer', makerName: 'Lumbeat' };
-  const { all, node } = draw({ part: 'drums', slot: { ...pop, soundId: '', level: 80, channel: 9 }, news: { part: 6, state: 'ready', name: 'Pop Drummer' } });
+  const { all, node } = draw({ part: 'drums', slot: { ...pop, soundId: '', level: 80, channel: 9, effects: [] }, news: { part: 6, state: 'ready', name: 'Pop Drummer' } });
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   let r: any;
   await act(async () => { r = renderer.create(node); });

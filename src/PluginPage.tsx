@@ -18,6 +18,8 @@ type Props = {
   /** Its sound was changed here, so it needs saving. */
   onSoundChanged: () => void;
   onTest: () => void;
+  /** The part's effects (PluginEffects.tsx). */
+  effects?: React.ReactNode;
   children?: React.ReactNode;
 };
 
@@ -26,17 +28,20 @@ function FlickRow({ label, text, onStep, hint }: { label: string; text: string; 
   return <Stepper label={label} value={0} min={-10} max={10} bigStep={10} format={() => text} onChange={onStep} hint={hint} />;
 }
 
-/** The plugin on one part: which one, its volume, its presets and its controls. */
-export function PluginPage({ part, slot, news, choices, onLook, onChoose, onLevel, onChannel, onSoundChanged, onTest, children }: Props) {
-  const n = PLUGIN_PARTS.indexOf(part);
-  const name = PLUGIN_PART_NAMES[part];
-  const [pick, setPick] = useState(0);
+type SoundProps = {
+  /** Where the native side keeps this plugin: a part's number, or an effect's place. */
+  place: number;
+  name: string;
+  news: PluginNews | undefined;
+  ready: boolean;
+  onSoundChanged: () => void;
+  children?: React.ReactNode;
+};
+
+/** A plugin's presets and controls, the same for an instrument and for an effect. */
+export function PluginSound({ place: n, name, news, ready, onSoundChanged, children }: SoundProps) {
   const [info, setInfo] = useState<PluginInfo | null>(null);
   const [page, setPage] = useState(0);
-  const [control, setControl] = useState(LUMBEAT_MODE_CC);
-  const [sent, setSent] = useState(-1);
-  const status = slot ? (news && news.name === slot.name ? news.state : 'loading') : 'none';
-
   const read = useCallback(
     (at: number) => {
       engine
@@ -48,11 +53,76 @@ export function PluginPage({ part, slot, news, choices, onLook, onChoose, onLeve
   );
   // `news` is a new object each time the plugin reports (ready, or a different sound given to it), so this reads it again.
   useEffect(() => {
-    if (status === 'ready') read(page);
+    if (ready) read(page);
     else setInfo(null);
-  }, [status, news, page, read]);
+  }, [ready, news, page, read]);
+  useEffect(() => setPage(0), [name, n]);
+  const pages = info ? Math.max(1, Math.ceil(info.controlCount / CONTROLS_PER_PAGE)) : 1;
+  return (
+    <>
+      {info && info.presetCount > 0 && (
+        <FlickRow
+          label={`${name} preset`}
+          text={info.preset}
+          onStep={(by) => {
+            engine
+              .stepPluginPreset(n, by)
+              .then((preset) => {
+                setInfo((i) => i && { ...i, preset });
+                onSoundChanged();
+                // the controls move with the preset
+                setTimeout(() => read(page), 300);
+              })
+              .catch(() => {});
+          }}
+        />
+      )}
+      {children}
+      {info && info.controlCount > 0 && (
+        <Section inner title={`${name}: plugin controls`}>
+          {pages > 1 && (
+            <Stepper
+              label="Controls shown"
+              value={page}
+              min={0}
+              max={pages - 1}
+              wrap
+              format={(v) => `${v * CONTROLS_PER_PAGE + 1} to ${Math.min(info.controlCount, (v + 1) * CONTROLS_PER_PAGE)} of ${info.controlCount}`}
+              onChange={setPage}
+            />
+          )}
+          {info.controls.map((c) => (
+            <FlickRow
+              key={c.id}
+              label={c.name}
+              text={c.value}
+              onStep={(by) => {
+                engine
+                  .stepPluginControl(n, c.id, by)
+                  .then((value) => {
+                    setInfo((i) => i && { ...i, controls: i.controls.map((o) => (o.id === c.id ? { ...o, value } : o)) });
+                    onSoundChanged();
+                  })
+                  .catch(() => {});
+              }}
+            />
+          ))}
+        </Section>
+      )}
+    </>
+  );
+}
+
+/** The plugin on one part: which one, its volume, its presets and its controls. */
+export function PluginPage({ part, slot, news, choices, onLook, onChoose, onLevel, onChannel, onSoundChanged, onTest, effects, children }: Props) {
+  const n = PLUGIN_PARTS.indexOf(part);
+  const name = PLUGIN_PART_NAMES[part];
+  const [pick, setPick] = useState(0);
+  const [control, setControl] = useState(LUMBEAT_MODE_CC);
+  const [sent, setSent] = useState(-1);
+  const status = slot ? (news && news.name === slot.name ? news.state : 'loading') : 'none';
+
   useEffect(() => {
-    setPage(0);
     setControl(slot && isLumbeat(slot) ? LUMBEAT_MODE_CC : 1);
     setSent(-1);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -78,7 +148,6 @@ export function PluginPage({ part, slot, news, choices, onLook, onChoose, onLeve
       : status === 'trouble'
         ? (news?.message ?? `${slot.name} is not working. The built-in sound plays.`)
         : `${slot.name}, loading. The built-in sound plays until it is ready.`;
-  const pages = info ? Math.max(1, Math.ceil(info.controlCount / CONTROLS_PER_PAGE)) : 1;
 
   return (
     <Section title={`${name}: plugin`}>
@@ -162,55 +231,10 @@ export function PluginPage({ part, slot, news, choices, onLook, onChoose, onLeve
               />
             </Section>
           )}
-          {info && info.presetCount > 0 && (
-            <FlickRow
-              label={`${slot.name} preset`}
-              text={info.preset}
-              onStep={(by) => {
-                engine
-                  .stepPluginPreset(n, by)
-                  .then((preset) => {
-                    setInfo((i) => i && { ...i, preset });
-                    onSoundChanged();
-                    // the controls move with the preset
-                    setTimeout(() => read(page), 300);
-                  })
-                  .catch(() => {});
-              }}
-            />
-          )}
-          {children}
-          {info && info.controlCount > 0 && (
-            <Section inner title={`${slot.name}: plugin controls`}>
-              {pages > 1 && (
-                <Stepper
-                  label="Controls shown"
-                  value={page}
-                  min={0}
-                  max={pages - 1}
-                  wrap
-                  format={(v) => `${v * CONTROLS_PER_PAGE + 1} to ${Math.min(info.controlCount, (v + 1) * CONTROLS_PER_PAGE)} of ${info.controlCount}`}
-                  onChange={setPage}
-                />
-              )}
-              {info.controls.map((c) => (
-                <FlickRow
-                  key={c.id}
-                  label={c.name}
-                  text={c.value}
-                  onStep={(by) => {
-                    engine
-                      .stepPluginControl(n, c.id, by)
-                      .then((value) => {
-                        setInfo((i) => i && { ...i, controls: i.controls.map((o) => (o.id === c.id ? { ...o, value } : o)) });
-                        onSoundChanged();
-                      })
-                      .catch(() => {});
-                  }}
-                />
-              ))}
-            </Section>
-          )}
+          <PluginSound place={n} name={slot.name} news={news} ready={status === 'ready'} onSoundChanged={onSoundChanged}>
+            {children}
+          </PluginSound>
+          {effects}
         </>
       )}
     </Section>

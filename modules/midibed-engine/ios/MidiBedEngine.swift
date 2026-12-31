@@ -851,6 +851,7 @@ final class MidiBedEngine {
         if !wasOn { drumLevels[i] = 1 }
       }
     }
+    plugFeed.tempo.pointee = max(20, min(300, decoded.bpm))
     synth.enabled = decoded.synthOut
     syncWanderers()
     rebuildChannelPorts(decoded)
@@ -1552,6 +1553,7 @@ final class MidiBedEngine {
       self.heldDrone.removeAll()
       self.heldPad.removeAll()
       self.silence()
+      DispatchQueue.main.async { self.rack.hush() }
       if self.running {
         self.queue.asyncAfter(deadline: .now() + 0.15) { [weak self] in
           guard let self = self, self.running else { return }

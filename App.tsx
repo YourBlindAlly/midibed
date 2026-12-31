@@ -154,8 +154,9 @@ import {
   recurringSpacing,
 } from './src/transitions';
 import { Pager } from './src/Pager';
+import { PluginEffects } from './src/PluginEffects';
 import { PluginPage } from './src/PluginPage';
-import { PLUGIN_PARTS, PluginChoice, PluginNews, PluginPart, PluginSlot, choosePlugin, drumNoteMap, editPlugin, parsePlugins, pluginDrumNote, pluginLevels, pluginsJson, setPluginDrumNote, soundIdsIn } from './src/plugins';
+import { PLUGIN_PARTS, PluginChoice, PluginNews, PluginPart, PluginSlot, addEffect, choosePlugin, editEffect, effectPlace, moveEffect, removeEffect, drumNoteMap, editPlugin, parsePlugins, pluginDrumNote, pluginLevels, pluginsJson, setPluginDrumNote, soundIdsIn } from './src/plugins';
 import { loadPluginSounds, savePluginSound, tidyPluginSounds } from './src/pluginsounds';
 import { TABS, TabBar, TabId, neighborTab, tabAnnouncement, tabIndex } from './src/tabs';
 
@@ -634,7 +635,7 @@ export default function App() {
                 <Stepper label={`Line ${i + 1} level`} value={l.level} onChange={(v) => patchWeaveLine(i, { level: v })} min={0} max={100} step={5} bigStep={20} format={(v) => `${v} percent`} hint="How loud this line is, apart from the Keys or any other part. On the built-in sounds it is a true volume. For another app it lowers the note velocity, or use that app's own volume" />
                 <Stepper label={`Line ${i + 1} note length`} value={l.length} onChange={(v) => patchWeaveLine(i, { length: v })} min={10} max={150} step={5} format={(v) => `${v} percent of the gap`} hint="Short is plucked and detached, long runs the notes together" />
                 <Stepper label={`Line ${i + 1} melody range`} value={l.spread} onChange={(v) => patchWeaveLine(i, { spread: v })} min={3} max={12} format={(v) => `${v} scale steps`} hint="How far up the scale the melody wanders. A new melody is made when this changes" />
-                <ActionButton label={`Line ${i + 1}: make a new melody`} hint="Keeps the rhythm and writes a different tune" onPress={() => { patchWeaveLine(i, { seed: l.seed + 1 }); announceLater(`Line ${i + 1} has a new melody`, 150); }} />
+                <Stepper label={`Line ${i + 1} melody`} value={l.seed} onChange={(v) => patchWeaveLine(i, { seed: v })} min={1} max={9999} format={(v) => `number ${v}`} hint="Each number is a different tune on the same rhythm. Swipe up for a new one, down to go back" />
                 <Stepper label={`Line ${i + 1} change every`} value={l.changeEvery} onChange={(v) => patchWeaveLine(i, { changeEvery: v })} min={0} max={32} format={(v) => (v === 0 ? 'never' : v === 1 ? 'every loop' : `${v} loops`)} hint="One small change at that interval: a note moves a step, or a note is moved, added or taken away" />
                 {l.changeEvery > 0 && (
                   <>
@@ -1269,8 +1270,14 @@ export default function App() {
   const [pluginChoices, setPluginChoices] = useState<PluginChoice[] | null>([]);
   const [pluginNews, setPluginNews] = useState<Record<number, PluginNews>>({});
   const pluginChosenAt = useRef(0);
+  const [effectChoices, setEffectChoices] = useState<PluginChoice[] | null>([]);
   const lookForPlugins = () => {
     setPluginChoices(null);
+    setEffectChoices(null);
+    engine
+      .findEffects()
+      .then(setEffectChoices)
+      .catch(() => setEffectChoices([]));
     engine
       .findPlugins()
       .then(setPluginChoices)
@@ -1300,7 +1307,7 @@ export default function App() {
     if (!ready) return;
     const run = ++pluginRun.current;
     const s = latest.current;
-    const ids = Object.values(parsePlugins(s.plugins)).flatMap((p) => (p?.soundId ? [p.soundId] : []));
+    const ids = Object.values(parsePlugins(s.plugins)).flatMap((p) => (p ? [p, ...p.effects] : []).map((o) => o.soundId).filter(Boolean));
     loadPluginSounds(ids).then((sounds) => {
       if (run === pluginRun.current) engine.setPlugins(pluginsJson(s, sounds));
     });
@@ -1312,14 +1319,18 @@ export default function App() {
   }, [pluginLevelKey, ready]);
   // A plugin's sound is saved a moment after the last change to it, into the journey it was changed in.
   const soundTimers = useRef<Record<string, ReturnType<typeof setTimeout>>>({});
-  const savePluginSoundSoon = (p: PluginPart) => {
+  const savePluginSoundSoon = (p: PluginPart, effect?: number) => {
     const journey = latest.current.activeJourney;
-    if (soundTimers.current[p]) clearTimeout(soundTimers.current[p]);
-    soundTimers.current[p] = setTimeout(async () => {
-      const sound = await engine.takePluginSound(PLUGIN_PARTS.indexOf(p)).catch(() => null);
+    const place = effect === undefined ? PLUGIN_PARTS.indexOf(p) : effectPlace(p, effect);
+    if (soundTimers.current[place]) clearTimeout(soundTimers.current[place]);
+    soundTimers.current[place] = setTimeout(async () => {
+      const sound = await engine.takePluginSound(place).catch(() => null);
       if (!sound) return;
       await savePluginSound(sound.id, sound.data);
-      setState((s) => (s.activeJourney === journey ? editPlugin(s, p, { soundId: sound.id }) : s));
+      setState((s) => {
+        if (s.activeJourney !== journey) return s;
+        return effect === undefined ? editPlugin(s, p, { soundId: sound.id }) : editEffect(s, p, effect, { soundId: sound.id });
+      });
     }, 700);
   };
   const pluginTest = (p: PluginPart) => {
@@ -1345,7 +1356,7 @@ export default function App() {
       onLook={lookForPlugins}
       onChoose={(choice) => {
         pluginChosenAt.current = choice ? Date.now() : 0;
-        if (soundTimers.current[p]) clearTimeout(soundTimers.current[p]);
+        if (soundTimers.current[PLUGIN_PARTS.indexOf(p)]) clearTimeout(soundTimers.current[PLUGIN_PARTS.indexOf(p)]);
         setState((s) => choosePlugin(s, p, choice));
         announceLater(choice ? `Loading ${choice.name}` : 'Built-in sound', 100);
       }}
@@ -1353,6 +1364,28 @@ export default function App() {
       onChannel={(channel) => setState((s) => editPlugin(s, p, { channel }))}
       onSoundChanged={() => savePluginSoundSoon(p)}
       onTest={() => pluginTest(p)}
+      effects={
+        <PluginEffects
+          part={p}
+          effects={pluginSet[p]?.effects ?? []}
+          news={pluginNews}
+          choices={effectChoices}
+          onAdd={(choice) => {
+            pluginChosenAt.current = Date.now();
+            setState((s) => addEffect(s, p, choice));
+            announceLater(`Loading ${choice.name}`, 100);
+          }}
+          onRemove={(e) => {
+            const place = effectPlace(p, e.id);
+            if (soundTimers.current[place]) clearTimeout(soundTimers.current[place]);
+            setState((s) => removeEffect(s, p, e.id));
+            announceLater(`${e.name} removed`, 100);
+          }}
+          onSwitch={(e, on) => setState((s) => editEffect(s, p, e.id, { on }))}
+          onMove={(e, to) => setState((s) => moveEffect(s, p, e.id, to))}
+          onSoundChanged={(e) => savePluginSoundSoon(p, e.id)}
+        />
+      }
     >
       {p === 'drums' && pluginSet.drums ? renderPluginDrumNotes(pluginSet.drums) : null}
     </PluginPage>
@@ -2137,6 +2170,7 @@ export default function App() {
                 />
                 <Stepper label={`${w.name} MIDI channel`} value={w.channel} onChange={(v) => patchWanderer(i, { channel: v })} min={0} max={15} format={channelText} />
                 <ActionButton
+                  flick
                   label={`Send ${w.name} test sweep`}
                   hint="Sweeps this control change from zero to full and back over three seconds, for MIDI learn"
                   onPress={() => testSweep(w.channel, w.cc)}
@@ -2285,6 +2319,7 @@ export default function App() {
               <Text style={styles.note}>{PROBE_TESTS[probe.test].about}</Text>
             </View>
             <ActionButton
+              flick
               label={`Play test ${probe.test + 1}`}
               hint="Sends the two sound choices a couple of seconds apart, with a note after each. Listen for whether the sound changes"
               onPress={() => runProbeTest(sl, i, probe.test)}
@@ -2423,7 +2458,7 @@ export default function App() {
                     )}
                   </>
                 )}
-                <ActionButton label={`Send ${sl.name} sound now`} onPress={() => sendSound(sl)} />
+                <ActionButton flick label={`Send ${sl.name} sound now`} onPress={() => sendSound(sl)} />
                 {renderProbe(sl, i)}
               </View>
   );
@@ -2595,9 +2630,9 @@ export default function App() {
               min={0}
               max={STARTER_JOURNEYS.length - 1}
               format={(v) => STARTER_JOURNEYS[v].name}
-              hint={STARTER_JOURNEYS[starterIndex].about}
+              hint={`Double tap to add this one after your others and switch to it. ${STARTER_JOURNEYS[starterIndex].about}`}
+              onChoose={addStarter}
             />
-            <ActionButton label="Add the starter journey" onPress={addStarter} hint="Adds the chosen ready-made journey after your others and switches to it" />
             <ActionButton label="Duplicate this journey" onPress={copyJourney} hint="Makes a copy of this journey with all its scenes" />
             <ActionButton label="Delete this journey" onPress={removeJourney} hint="Asks first. You always keep at least one" />
           </Section>
@@ -3166,7 +3201,7 @@ export default function App() {
               </>
             )}
             <Stepper label="Next phrase" value={state.dancer.pick} onChange={(v) => patchDancer({ pick: v })} min={0} max={PICK_NAMES.length - 1} format={(v) => PICK_NAMES[v]} />
-            <ActionButton label="New phrases" onPress={() => patchDancer({ seed: state.dancer.seed + 1 })} hint="Makes a different set of phrases with the same settings" />
+            <Stepper label="Phrases" value={state.dancer.seed} onChange={(v) => patchDancer({ seed: v })} min={1} max={9999} format={(v) => `set ${v}`} hint="Each number is a different set of phrases with the same settings. Swipe up for a new one, down to go back" />
             {(() => {
               const first = makePhrases(state.dancer, state.harmony.mode, keyRoot(state))[0];
               const text = describePhrase(first, state.dancer.spaceMult, state.dancer.mode, state.dancer.restBars);
@@ -3198,7 +3233,8 @@ export default function App() {
               min={0}
               max={GROOVES.length - 1}
               format={(v) => `${GROOVES[v].name}${isUserGroove(GROOVES[v]) ? ', mine' : ''}`}
-              hint={GROOVES[grooveSel].about}
+              hint="Swipe up or down to look, then double tap to use it in this scene. It sets the drum patterns and the swing, keeps your drum sounds, and can be undone"
+              onChoose={applyKitGroove}
             />
             <View accessible accessibilityLabel="About this groove" accessibilityValue={{ text: GROOVES[grooveSel].about }}>
               <Text style={styles.note}>{GROOVES[grooveSel].about}</Text>
@@ -3211,11 +3247,6 @@ export default function App() {
               max={THIN_NAMES.length - 1}
               format={(v) => THIN_NAMES[v]}
               hint="How sparse the hat, shaker, tambourine and toms are when you apply a groove. Sparser plays fewer of their hits, drops the ghost notes and the toms, and the last level keeps only the kick and snare. The kick and snare stay as written"
-            />
-            <ActionButton
-              label={`Apply the groove ${GROOVES[grooveSel].name} to this scene`}
-              hint="Sets which drums play and their patterns, and the swing. Your drum sounds, notes and channels stay. You can undo it"
-              onPress={applyKitGroove}
             />
             {grooveMemory !== null && <ActionButton label="Undo the groove" onPress={undoKitGroove} />}
             <View style={styles.nameBox}>
@@ -3600,11 +3631,13 @@ export default function App() {
               hint="Zero means the start control is a play toggle and is sent again to stop."
             />
             <ActionButton
+              flick
               label="Send loops start now"
               hint="Sends the start control once, to check that the other app reacts"
               onPress={() => state.loops.startCC > 0 && engine.sendControlChange(state.loops.channel, state.loops.startCC, 127, true)}
             />
             <ActionButton
+              flick
               label="Send loops stop now"
               hint="Sends the stop control once"
               onPress={() => {
@@ -3612,15 +3645,17 @@ export default function App() {
                 if (cc > 0) engine.sendControlChange(state.loops.channel, cc, 127, true);
               }}
             />
-            <ActionButton label="Send loop choice now" onPress={() => sendLoopChoice(state.loops)} />
+            <ActionButton flick label="Send loop choice now" onPress={() => sendLoopChoice(state.loops)} />
             {state.profiles.loops === 'drumjam' && (
               <>
                 <ActionButton
+                  flick
                   label="Shuffle loop instruments"
                   hint="DrumJam picks different instruments for the loop that is playing (control 69)"
                   onPress={() => engine.sendControlChange(state.loops.channel, 69, 127, true)}
                 />
                 <ActionButton
+                  flick
                   label="Shuffle loop variations"
                   hint="DrumJam picks different variations of the loop parts (control 70)"
                   onPress={() => engine.sendControlChange(state.loops.channel, 70, 127, true)}
@@ -4189,6 +4224,7 @@ export default function App() {
                       hint="Goes through the loops in the pool. If a loop is playing under Hear the loop, the next one starts"
                     />
                     <ActionButton
+                      flick
                       label="Hear the loop in the pool"
                       onPress={() => {
                         const l = poolLoops[Math.max(1, poolHear) - 1];
@@ -4741,7 +4777,7 @@ export default function App() {
                 <Stepper label="Fill length" value={state.fill.maxBeats} onChange={(v) => patchFill({ maxBeats: v })} min={1} max={2} format={(v) => (v === 1 ? 'up to 1 beat' : 'up to 2 beats')} hint="Each fill is a different length within this" />
                 <Stepper label="Fill density" value={state.fill.density} onChange={(v) => patchFill({ density: v })} min={0} max={100} step={10} format={(v) => `${v} percent`} hint="How many of the sixteenth notes are played" />
                 <Stepper label="Fill chance" value={state.fill.chance} onChange={(v) => patchFill({ chance: v })} min={10} max={100} step={10} format={(v) => `${v} percent`} hint="How often a due fill actually plays. A fill you ask for with a key or pedal always plays" />
-                <ActionButton label="Play a fill now" hint="Plays a fill in the last beats of this bar, or of the next one" onPress={() => engine.playFill()} />
+                <ActionButton flick label="Play a fill now" hint="Plays a fill in the last beats of this bar, or of the next one" onPress={() => engine.playFill()} />
                 <View accessible accessibilityLabel="Fills" accessibilityValue={{ text: describeFill(state.fill, fillPalette(state.drums).length) }}>
                   <Text style={styles.note}>{describeFill(state.fill, fillPalette(state.drums).length)}</Text>
                 </View>
@@ -5319,6 +5355,7 @@ export default function App() {
               hint="11 is expression, 7 is volume. Off means bass drone and pad just start and stop."
             />
             <ActionButton
+              flick
               label="Send fade control test sweep"
               hint="Sweeps the fade control on the bass drone channel, for MIDI learn. Press Stop first."
               onPress={() => state.fade.cc > 0 && testSweep(state.drone.channel, state.fade.cc)}

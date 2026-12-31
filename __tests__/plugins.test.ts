@@ -1,7 +1,7 @@
 import { defaultState, migrateState, newJourney, switchJourney, toEngineJson } from '../src/config';
 import { backupPluginSounds, backupText, parseBackup } from '../src/backup';
 import {
-  PLUGIN_PARTS, choosePlugin, drumNoteMap, editPlugin, isLumbeat, parsePlugins, pluginDrumNote, pluginLevels, pluginsJson, setPluginDrumNote, soundIdsIn,
+  PLUGIN_PARTS, addEffect, choosePlugin, editEffect, effectPlace, moveEffect, removeEffect, drumNoteMap, editPlugin, isLumbeat, parsePlugins, pluginDrumNote, pluginLevels, pluginsJson, setPluginDrumNote, soundIdsIn,
 } from '../src/plugins';
 
 const piano = { type: 1635085685, kind: 1, maker: 2, name: 'Piano', makerName: 'Me' };
@@ -31,7 +31,7 @@ test('a plugin, its sound and its volume belong to the journey', () => {
   s = choosePlugin(s, 'keys', null);
   expect(parsePlugins(s.plugins)).toEqual({});
   s = switchJourney(s, 0);
-  expect(parsePlugins(s.plugins).keys).toEqual({ ...piano, soundId: 'abc', level: 50, channel: 0 });
+  expect(parsePlugins(s.plugins).keys).toEqual({ ...piano, soundId: 'abc', level: 50, channel: 0, effects: [] });
   expect(soundIdsIn(s)).toEqual(['abc']);
 });
 
@@ -107,4 +107,29 @@ test('breath is sent only when it is on', () => {
   expect(dancer({ breath: 60, breathCC: 1 })).toMatchObject({ breath: 0.6, breathCC: 2 });
   // and it does not touch the phrases
   expect(dancer({ breath: 60 }).phrases).toEqual(dancer({}).phrases);
+});
+
+test('effects keep their order, their places and their sounds, and belong to the journey', () => {
+  const fx = (name: string, kind: number) => ({ type: 1635083896, kind, maker: 9, name, makerName: 'Me' });
+  const list = (x: typeof defaultState) => parsePlugins(x.plugins).pad?.effects.map((e) => `${e.name}${e.id}`);
+  expect(addEffect(defaultState, 'pad', fx('Delay', 1))).toBe(defaultState); // no plugin to put it on
+  let s = choosePlugin(defaultState, 'pad', piano);
+  for (const [i, n] of ['Delay', 'Reverb', 'EQ', 'Chorus', 'Too many'].entries()) s = addEffect(s, 'pad', fx(n, i));
+  expect(list(s)).toEqual(['Delay0', 'Reverb1', 'EQ2', 'Chorus3']);
+  s = moveEffect(s, 'pad', 0, 2);
+  expect(list(s)).toEqual(['Reverb1', 'EQ2', 'Delay0', 'Chorus3']);
+  s = addEffect(removeEffect(s, 'pad', 2), 'pad', fx('Phaser', 7)); // takes the free place
+  expect(list(s)).toEqual(['Reverb1', 'Delay0', 'Chorus3', 'Phaser2']);
+  s = editEffect(editEffect(s, 'pad', 0, { soundId: 'echo' }), 'pad', 3, { on: false });
+  expect(soundIdsIn(s)).toContain('echo');
+  const sent = JSON.parse(pluginsJson(s, { echo: 'data' })).plugins;
+  expect(sent.map((p: { part: number; host?: number; on?: boolean; sound?: string }) => [p.part, p.host, p.on, p.sound])).toEqual([
+    [1, undefined, undefined, undefined], [1017, 1, true, undefined], [1016, 1, true, 'data'], [1019, 1, false, undefined], [1018, 1, true, undefined],
+  ]);
+  expect(new Set(PLUGIN_PARTS.flatMap((p) => [0, 1, 2, 3].map((id) => effectPlace(p, id)))).size).toBe(28);
+  expect(list(choosePlugin(s, 'pad', { ...piano, kind: 77 }))).toHaveLength(4); // a different instrument keeps them
+  expect(list(switchJourney(newJourney(s), 0))).toHaveLength(4);
+  // saved before there were effects, or damaged
+  const bad = JSON.stringify({ pad: { ...piano, effects: [{ id: 0 }, null, { ...fx('A', 1), id: 0 }, { ...fx('B', 1), id: 0 }] }, bass: piano });
+  expect([parsePlugins(bad).pad?.effects.length, parsePlugins(bad).bass?.effects]).toEqual([1, []]);
 });

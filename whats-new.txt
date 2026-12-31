@@ -3,3 +3,5 @@ Test sounds play on a flick up or down. Double tap still works.
 Each plugin has its own MIDI channel. Drum plugins start on 10 and the others on 1. If a drum plugin goes quiet, try 1.
 Lumbeat drummers: they play MidiBed's drums only in their Sound Module mode. On Parts, Drums, open the group called send a MIDI control. Flick Control value up one at a time, playing a test sound after each, until you hear a drum.
 MidiDancer has a Breath setting: the sound swells and dies away with each run of notes, for wind sounds. It is off until you turn it up.
+Effects: a plugin can now pass through up to four effect plugins. On Parts, under a part's plugin, open Effects. Flick through the list and double tap to add one. Apple's own reverb, delay, EQ, filters, compressor and distortion are always there. They work on plugins, not on the built-in sounds.
+More flicks: MidiDancer's phrases and MidiWeave's melodies are now numbers you flick through, so you can go back to one you liked. Grooves and starter journeys are used with a double tap on the list itself. The other test and play now buttons can be flicked too.
