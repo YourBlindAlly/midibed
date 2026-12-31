@@ -430,6 +430,7 @@ Stage 1: one instrument plugin each for the bass drone, chord pad, keys, MidiDan
 - Saved per journey (plugin choice and its sound, as text); part level, fades and CC 74/71 go to the plugin as MIDI, but many plugins ignore CC 7/11, so level and fades also set the strip's volume.
 - Drums (Rusty 2026-12-30): choosing a drum plugin starts from the standard General MIDI drum notes (kick 36, snare 38, closed hat 42, open hat 46, shaker 82, tambourine 54, low tom 45, mid tom 47, high tom 50). He changes any that need it, with a test hit per drum; the changed notes are remembered for that plugin and never touch the notes used for the built-in sound or other apps.
 - Not reached by plugins in stage 1: Ugly FX, filter presets, per-note MidiWeave gain (use velocity).
+After stage 1, TALK WITH RUSTY about removing the app-specific clutter (his idea, 2026-12-30): app profiles, sound numbers, banks, program changes, favorites per app, the sound check, DrumJam's own buttons. First check which of his apps he still plays from MidiBed that do not work as plugins. Keep the plain channel and 'send to other apps'.
 Stage 2: up to four effects per part, tempo told to plugins. Stage 3: filter movement on plugin controls. Stage 4: effects on the built-in sounds.
 
 ## The mandala as a visualizer
