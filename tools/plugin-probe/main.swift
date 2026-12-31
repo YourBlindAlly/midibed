@@ -170,14 +170,18 @@ rack.restart(1); wait(1); loud("after restarting the instrument", 1, less)
 set([want(1, otherKind)]); loud("all taken off", 1, full)
 let apple = kAudioUnitManufacturer_Apple
 for (name, k) in [("reverb", kAudioUnitSubType_Reverb2), ("delay", kAudioUnitSubType_Delay), ("low pass", kAudioUnitSubType_LowPassFilter), ("high pass", kAudioUnitSubType_HighPassFilter), ("low shelf", kAudioUnitSubType_LowShelfFilter), ("high shelf", kAudioUnitSubType_HighShelfFilter), ("one band EQ", kAudioUnitSubType_ParametricEQ), ("compressor", kAudioUnitSubType_DynamicsProcessor), ("distortion", kAudioUnitSubType_Distortion)] {
-  set([want(1, otherKind), fx(1016, 1, k, apple)]); loud("Apple's \(name)", 1, 0.05...1.5)
+  set([want(1, otherKind), fx(1016, 1, k, apple)])
+  #if os(macOS)
+  if k == kAudioUnitSubType_Reverb2 { loud("(Mac only: a first note to wake the reverb)", 1, 0...2) }
+  #endif
+  loud("Apple's \(name)", 1, 0.05...1.5)
   let i = rack.info(1016, from: 0, count: 20)
   check("its controls can be read", (i["controlCount"] as? Int ?? 0) > 0, "\(i["controlCount"] ?? 0) controls, \(i["presetCount"] ?? 0) presets")
 }
 set([want(1, otherKind), fx(1016, 1, kAudioUnitSubType_Delay, apple)])
 feed.post(part: 1, status: 0x90, d1: 60, d2: 100, at: 0); wait(0.3); feed.post(part: 1, status: 0x80, d1: 60, d2: 0, at: 0); wait(0.2)
-rack.setFade(1, 0); wait(0.1); peak = 0; wait(1); check("an echo rings on when the part has faded out", peak > 0.01, "peak \(peak)")
-rack.hush(); wait(0.3); peak = 0; wait(1); check("all notes off stops it", peak < 0.01, "peak \(peak)"); rack.setFade(1, 1)
+rack.setFade(1, 0); wait(0.3); (peak, left, right) = (0, 0, 0); wait(1); check("an echo rings on when the part has faded out", peak > 0.01, "peak \(peak)")
+rack.hush(); wait(0.3); (peak, left, right) = (0, 0, 0); wait(1); check("all notes off stops it", peak < 0.01, "peak \(peak)"); rack.setFade(1, 1)
 set([]); set([fx(1016, 1)]); set([want(1, kind), fx(1016, 1)]); loud("the effect was there first", 1, less)
 set([want(1, kind)]); feed.channel[2] = 0
 let runs = PlayerBreath.runs([[0, 2, 60, 80], [2, 4, 62, 80], [8, 1, 64, 80]])
