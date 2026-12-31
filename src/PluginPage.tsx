@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
-import { ActionButton, Note, Section, Stepper } from './controls';
+import { ActionButton, Note, Section, Stepper, Toggle } from './controls';
 import { engine } from './engine';
 import { CONTROLS_PER_PAGE, PLUGIN_PARTS, PLUGIN_PART_NAMES, PluginChoice, PluginInfo, PluginNews, PluginPart, PluginSlot, LUMBEAT_MODE_CC, isLumbeat, samePlugin } from './plugins';
 import { colors, fonts } from './theme';
@@ -15,6 +15,7 @@ type Props = {
   onChoose: (choice: PluginChoice | null) => void;
   onLevel: (level: number) => void;
   onChannel: (channel: number) => void;
+  onSoundModule: (on: boolean) => void;
   /** Its sound was changed here, so it needs saving. */
   onSoundChanged: () => void;
   onTest: () => void;
@@ -114,7 +115,7 @@ export function PluginSound({ place: n, name, news, ready, onSoundChanged, child
 }
 
 /** The plugin on one part: which one, its volume, its presets and its controls. */
-export function PluginPage({ part, slot, news, choices, onLook, onChoose, onLevel, onChannel, onSoundChanged, onTest, effects, children }: Props) {
+export function PluginPage({ part, slot, news, choices, onLook, onChoose, onLevel, onChannel, onSoundModule, onSoundChanged, onTest, effects, children }: Props) {
   const n = PLUGIN_PARTS.indexOf(part);
   const name = PLUGIN_PART_NAMES[part];
   const [pick, setPick] = useState(0);
@@ -196,10 +197,13 @@ export function PluginPage({ part, slot, news, choices, onLook, onChoose, onLeve
             onChange={(v) => onChannel(v - 1)}
             hint="Most plugins listen to every channel. Drum machines often want 10"
           />
-          {status === 'ready' && isLumbeat(slot) && (
-            <Text style={styles.text}>
-              Lumbeat drummers play MidiBed's drums only in their Sound Module mode, on channel 10. Flick the control value below up one at a time, playing a test sound after each, until you hear a drum.
-            </Text>
+          {part === 'drums' && isLumbeat(slot) && (
+            <Toggle
+              label="Sound Module"
+              value={slot.soundModule !== false}
+              onChange={onSoundModule}
+              hint="On, this Lumbeat drummer plays MidiBed's drums instead of its own patterns. It needs MIDI channel 10"
+            />
           )}
           {status === 'ready' && (
             <Section inner title={`${slot.name}: send a MIDI control`}>

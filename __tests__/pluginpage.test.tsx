@@ -27,7 +27,7 @@ const flute = { type: 1, kind: 9, maker: 3, name: 'Flute', makerName: 'Me' };
 
 function draw(props: Partial<React.ComponentProps<typeof PluginPage>>) {
   const all = {
-    part: 'keys' as const, slot: undefined, news: undefined, choices: [flute, piano], onLook: jest.fn(), onChoose: jest.fn(), onLevel: jest.fn(), onChannel: jest.fn(),
+    part: 'keys' as const, slot: undefined, news: undefined, choices: [flute, piano], onLook: jest.fn(), onChoose: jest.fn(), onLevel: jest.fn(), onChannel: jest.fn(), onSoundModule: jest.fn(),
     onSoundChanged: jest.fn(), onTest: jest.fn(), ...props,
   };
   const ui = { ui: { mode: 'expanded' as const, open: [], closed: [] } as never, toggle: () => {} };
@@ -114,6 +114,7 @@ test('a Lumbeat drummer gets its mode control, and each flick sends the next val
   let r: any;
   await act(async () => { r = renderer.create(node); });
   expect(find(r, 'Pop Drummer MIDI channel').props.accessibilityValue.text).toBe('10');
+  expect(find(r, 'Sound Module').props.accessibilityValue.text).toBe('On');
   expect(find(r, 'Control number').props.accessibilityValue.text).toBe('102');
   await flick(r, 'Control value');
   await flick(r, 'Control value');

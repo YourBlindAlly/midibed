@@ -156,7 +156,7 @@ import {
 import { Pager } from './src/Pager';
 import { PluginEffects } from './src/PluginEffects';
 import { PluginPage } from './src/PluginPage';
-import { PLUGIN_PARTS, PluginChoice, PluginNews, PluginPart, PluginSlot, addEffect, choosePlugin, editEffect, effectPlace, moveEffect, removeEffect, drumNoteMap, editPlugin, parsePlugins, pluginDrumNote, pluginLevels, pluginsJson, setPluginDrumNote, soundIdsIn } from './src/plugins';
+import { PLUGIN_PARTS, PluginChoice, PluginNews, PluginPart, PluginSlot, LUMBEAT_MODE_CC, LUMBEAT_SOUND_MODULE, addEffect, choosePlugin, modeToSend, editEffect, effectPlace, moveEffect, removeEffect, drumNoteMap, editPlugin, parsePlugins, pluginDrumNote, pluginLevels, pluginsJson, setPluginDrumNote, soundIdsIn } from './src/plugins';
 import { loadPluginSounds, savePluginSound, tidyPluginSounds } from './src/pluginsounds';
 import { TABS, TabBar, TabId, neighborTab, tabAnnouncement, tabIndex } from './src/tabs';
 
@@ -1287,6 +1287,9 @@ export default function App() {
     return onPlugin((e) => {
       refreshSoon(true);
       setPluginNews((all) => ({ ...all, [e.part]: e }));
+      const mode = e.state === 'ready' ? modeToSend(latest.current, e.part) : null;
+      // a moment later, so that the sound it has just been given does not undo it
+      if (mode !== null) setTimeout(() => modeToSend(latest.current, e.part) !== null && engine.sendPluginControl(e.part, LUMBEAT_MODE_CC, mode), 500);
       if (e.state === 'trouble' && e.message) announceLater(e.message, 100);
       else if (e.state === 'ready' && Date.now() - pluginChosenAt.current < 30000) {
         pluginChosenAt.current = 0;
@@ -1362,6 +1365,10 @@ export default function App() {
       }}
       onLevel={(level) => setState((s) => editPlugin(s, p, { level }))}
       onChannel={(channel) => setState((s) => editPlugin(s, p, { channel }))}
+      onSoundModule={(on) => {
+        setState((s) => editPlugin(s, p, { soundModule: on }));
+        engine.sendPluginControl(PLUGIN_PARTS.indexOf(p), LUMBEAT_MODE_CC, on ? LUMBEAT_SOUND_MODULE : 0);
+      }}
       onSoundChanged={() => savePluginSoundSoon(p)}
       onTest={() => pluginTest(p)}
       effects={

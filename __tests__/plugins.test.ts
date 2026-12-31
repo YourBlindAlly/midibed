@@ -1,7 +1,7 @@
 import { defaultState, migrateState, newJourney, switchJourney, toEngineJson } from '../src/config';
 import { backupPluginSounds, backupText, parseBackup } from '../src/backup';
 import {
-  PLUGIN_PARTS, addEffect, choosePlugin, editEffect, effectPlace, moveEffect, removeEffect, drumNoteMap, editPlugin, isLumbeat, parsePlugins, pluginDrumNote, pluginLevels, pluginsJson, setPluginDrumNote, soundIdsIn,
+  PLUGIN_PARTS, addEffect, choosePlugin, modeToSend, editEffect, effectPlace, moveEffect, removeEffect, drumNoteMap, editPlugin, isLumbeat, parsePlugins, pluginDrumNote, pluginLevels, pluginsJson, setPluginDrumNote, soundIdsIn,
 } from '../src/plugins';
 
 const piano = { type: 1635085685, kind: 1, maker: 2, name: 'Piano', makerName: 'Me' };
@@ -132,4 +132,13 @@ test('effects keep their order, their places and their sounds, and belong to the
   // saved before there were effects, or damaged
   const bad = JSON.stringify({ pad: { ...piano, effects: [{ id: 0 }, null, { ...fx('A', 1), id: 0 }, { ...fx('B', 1), id: 0 }] }, bass: piano });
   expect([parsePlugins(bad).pad?.effects.length, parsePlugins(bad).bass?.effects]).toEqual([1, []]);
+});
+
+test("a Lumbeat drummer on the drums is put in Sound Module, unless that is switched off", () => {
+  const pop = { ...kit, name: 'Pop Drummer', makerName: 'Lumbeat' };
+  const s = choosePlugin(defaultState, 'drums', pop);
+  expect([modeToSend(s, 6), modeToSend(s, 1), modeToSend(choosePlugin(defaultState, 'drums', kit), 6)]).toEqual([2, null, null]);
+  const off = editPlugin(s, 'drums', { soundModule: false });
+  expect(modeToSend(off, 6)).toBeNull();
+  expect(modeToSend(editPlugin(off, 'drums', { soundModule: true }), 6)).toBe(2);
 });

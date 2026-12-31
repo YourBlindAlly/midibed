@@ -19,7 +19,7 @@ export const PLUGIN_PART_NAMES: Record<PluginPart, string> = {
 /** A plugin on this device: three numbers say which one it is. */
 export type PluginChoice = { type: number; kind: number; maker: number; name: string; makerName: string };
 /** A plugin on a part. `soundId` is empty until its sound has been changed here; level is a percentage; channel 0 to 15. */
-export type PluginSlot = PluginChoice & { soundId: string; level: number; channel: number; effects: PluginEffect[] };
+export type PluginSlot = PluginChoice & { soundId: string; level: number; channel: number; effects: PluginEffect[]; soundModule?: boolean };
 /** An effect plugin after a part's instrument, in the order the sound passes through. `id` is its own among the part's. */
 export type PluginEffect = PluginChoice & { id: number; soundId: string; on: boolean };
 export const MAX_EFFECTS = 4;
@@ -44,6 +44,8 @@ export const DEFAULT_PLUGIN_LEVEL = 80;
 export const defaultPluginChannel = (part: PluginPart) => (part === 'drums' ? 9 : 0);
 /** Lumbeat's drummers play MidiBed's notes only in their Sound Module mode, which they change by this control change. */
 export const LUMBEAT_MODE_CC = 102;
+/** Its value for Sound Module, found by ear on the phone (2026-12-31). 0 is one of its other modes, Live Pads or Song. */
+export const LUMBEAT_SOUND_MODULE = 2;
 export const isLumbeat = (p: Pick<PluginChoice, 'name' | 'makerName'>) =>
   /lumbeat|(pop|soft|funk|jazz|hip ?hop|rock) drum|afro ?latin (percussion|drum)/i.test(`${p.makerName} ${p.name}`);
 function parseEffects(raw: unknown): PluginEffect[] {
@@ -87,6 +89,7 @@ export function parsePlugins(text: string): PluginSet {
         level: typeof p.level === 'number' && Number.isFinite(p.level) ? Math.max(0, Math.min(100, Math.round(p.level))) : DEFAULT_PLUGIN_LEVEL,
         channel: typeof p.channel === 'number' && Number.isInteger(p.channel) && p.channel >= 0 && p.channel <= 15 ? p.channel : defaultPluginChannel(part),
         effects: parseEffects(p.effects),
+        ...(p.soundModule === false ? { soundModule: false } : {}),
       };
     }
   } catch {
@@ -108,8 +111,14 @@ export function choosePlugin(s: BedState, part: PluginPart, choice: PluginChoice
   return { ...s, plugins: JSON.stringify(set) };
 }
 
+/** The mode to put this part's plugin in when it is ready, or null: a Lumbeat drummer on the drums, unless switched off. */
+export function modeToSend(s: Pick<BedState, 'plugins'>, place: number): number | null {
+  const slot = PLUGIN_PARTS[place] === 'drums' ? parsePlugins(s.plugins).drums : undefined;
+  return slot && isLumbeat(slot) && slot.soundModule !== false ? LUMBEAT_SOUND_MODULE : null;
+}
+
 /** Change the volume, the channel or the saved sound of a part's plugin. Does nothing if the part has none. */
-export function editPlugin(s: BedState, part: PluginPart, change: Partial<Pick<PluginSlot, 'soundId' | 'level' | 'channel'>>): BedState {
+export function editPlugin(s: BedState, part: PluginPart, change: Partial<Pick<PluginSlot, 'soundId' | 'level' | 'channel' | 'soundModule'>>): BedState {
   const set = parsePlugins(s.plugins);
   const slot = set[part];
   if (!slot) return s;
