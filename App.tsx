@@ -85,7 +85,7 @@ import { MIDI_ACTIONS, assignTrigger, clearTrigger, describeMidi, describeTrigge
 import { levelText, mixerMessages, synthLevelMessages } from './src/mixer';
 import { COLOR_NAMES, MAX_CHORDS, MODE_NAMES, PRESETS, STYLE_NAMES, chordLabel, presetsForMode } from './src/chords';
 import { POOL_EVERY_CHOICES, POOL_MODE_NAMES, Pool, addLoopToPool, addLoopsToPool, deletePool, newPool, parsePools, removeLoopFromPool, renamePool, stringifyPools } from './src/pools';
-import { ActionButton, HelpContext, Note, Section, SectionUiContext, Stepper, Toggle, colors, refreshSoon } from './src/controls';
+import { ActionButton, HelpContext, Note, Section, SectionUiContext, Stepper, Toggle, afterRedraw, colors, refreshSoon } from './src/controls';
 import { describePattern, patternText } from './src/euclid';
 import { RHYTHMS, rhythmDescribe, rhythmText } from './src/rhythms';
 import { STEP_STATE_NAMES, StepState, addUserRhythm, countOf, describeText, patternSteps, patternString, rotatedText, stepName, stepStateAt, withStep } from './src/stepedit';
@@ -2109,6 +2109,7 @@ export default function App() {
       },
     ]);
   };
+  useEffect(() => afterRedraw());
   const sectionUi = parseSectionUi(state.sectionUi);
   const sectionUiValue = {
     ui: sectionUi,

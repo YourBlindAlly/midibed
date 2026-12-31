@@ -41,49 +41,133 @@ class MidiBedPagerView: ExpoView {
     if window != nil { becomeFirstResponder() }
   }
 
-  // The control VoiceOver was on just before a change: the object, where it was, what it was called, and the names of
-  // everything else on screen, so afterwards we can tell whether it has gone and whether anything else changed.
+  /// Where VoiceOver was just before a change: the control, its place on the screen, and every control in order, so
+  /// that afterwards it can be put back there, or on the next one up that is left.
+  private struct Spot {
+    weak var view: UIView?
+    let key: String
+  }
   private static weak var rememberedElement: NSObject?
-  private static var rememberedFrame: CGRect?
-  private static var rememberedLabel: String?
+  private static weak var rememberedScroll: UIScrollView?
+  private static var rememberedKey = ""
+  private static var rememberedY: CGFloat = 0
+  private static var rememberedPlace = 0
+  private static var rememberedSpots: [Spot] = []
+  private static var rememberedIndex = 0
   private static var rememberedScreen = 0
+  private static var turn = 0
   private static var waitingForCover = false
 
-  /// Note where VoiceOver is, before a change that may remove the control it is on. (An alert or a sheet on top is
-  /// skipped: what matters is the control underneath.)
+  /// Note where VoiceOver is, before a change that may remove the control it is on, or move it. (An alert or a sheet on
+  /// top is skipped: what matters is the control underneath.)
   static func rememberFocus() {
     guard UIAccessibility.isVoiceOverRunning, let pager = current, !pager.isCovered,
       let el = UIAccessibility.focusedElement(using: .notificationVoiceOver) as? NSObject, pager.holds(el)
     else { return }
+    turn += 1
+    note(el, pager)
+  }
+
+  private static func note(_ el: NSObject, _ pager: MidiBedPagerView) {
+    let all = pager.reachableViews(), v = view(of: el)
     rememberedElement = el
-    rememberedFrame = el.accessibilityFrame
-    rememberedLabel = el.accessibilityLabel
+    rememberedKey = key(el)
+    rememberedY = el.accessibilityFrame.midY
+    rememberedScroll = scroll(around: v)
+    rememberedSpots = all.map { Spot(view: $0, key: key($0)) }
+    rememberedIndex = all.firstIndex { $0 === v } ?? 0
+    rememberedPlace = place(v, all)
     rememberedScreen = pager.screenSignature(except: el)
   }
 
-  /// After a change: keep VoiceOver on the control it was on, or, if that control has gone, put it on the nearest one
-  /// left, so it never ends up on nothing. While an alert, a file picker or a share sheet is on top this waits until it
-  /// has closed. `quiet`: do nothing if the control is still there (for changes the player did not make).
+  /// After a change: VoiceOver belongs on the control it was on, or, if that has gone, on the next one up that is left
+  /// (after removing something: the row above, or the heading of its section). It never belongs at the top of the
+  /// screen just because the page became shorter. `quiet`: say nothing if it is where it belongs (for changes the player
+  /// did not make). While an alert, a file picker or a share sheet is on top this waits until it has closed.
   static func refreshAccessibility(quiet: Bool = false) {
+    settle(quiet: quiet, again: true)
+  }
+
+  private static func settle(quiet: Bool, again: Bool) {
     guard UIAccessibility.isVoiceOverRunning, let pager = current, pager.window != nil else { return }
     if pager.isCovered {
       waitUntilUncovered(triesLeft: 1500)
       return
     }
+    guard !rememberedSpots.isEmpty else { return }
     let focused = UIAccessibility.focusedElement(using: .notificationVoiceOver) as? NSObject
-    if let el = focused, pager.holds(el), !wasReused(el) {
-      // Still there. Say nothing more if nothing else on the screen changed, so the new value is not cut short.
-      if quiet || (el === rememberedElement && pager.screenSignature(except: el) == rememberedScreen) { return }
-      UIAccessibility.post(notification: .layoutChanged, argument: el)
-      return
+    let all = pager.reachableViews()
+    let kept = rememberedElement.flatMap { pager.holds($0) && isSame($0) ? $0 : nil }
+    if let el = focused, pager.holds(el), kept === el || !(el === rememberedElement || jumped(el, all)) {
+      // Where it was, or where the player has gone since. Say nothing more if nothing else on the screen changed, so
+      // that the new value is not cut short.
+      let changed = pager.screenSignature(except: el) != rememberedScreen
+      if !quiet, changed || el !== kept {
+        if el === kept { reveal(el) }
+        UIAccessibility.post(notification: .layoutChanged, argument: el)
+      }
+      note(el, pager)
+    } else if let home = kept ?? nextUp(pager, all) {
+      reveal(home)
+      UIAccessibility.post(notification: .layoutChanged, argument: home)
+      note(home, pager)
     }
-    guard let frame = rememberedFrame else { return }
-    if let el = rememberedElement, pager.holds(el), !wasReused(el) {
-      UIAccessibility.post(notification: .layoutChanged, argument: el)
-      return
+    // VoiceOver can take a moment to notice that the page has changed, and wander off then.
+    guard again else { return }
+    let now = turn
+    DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+      MainActor.assumeIsolated { if now == turn { settle(quiet: true, again: false) } }
     }
-    let near = pager.reachableViews().min { distance($0.accessibilityFrame, frame) < distance($1.accessibilityFrame, frame) }
-    if let v = near { UIAccessibility.post(notification: .layoutChanged, argument: v) }
+  }
+
+  /// The nearest control above the one that has gone which is still there and still the same one.
+  private static func nextUp(_ pager: MidiBedPagerView, _ all: [UIView]) -> NSObject? {
+    for spot in rememberedSpots.prefix(rememberedIndex).reversed() {
+      if let v = spot.view, key(v) == spot.key, scroll(around: v) === rememberedScroll, all.contains(where: { $0 === v }) { return v }
+    }
+    return all.first { scroll(around: $0) === rememberedScroll }
+  }
+
+  /// Has VoiceOver been thrown to the top, or out of the page, rather than moved there by the player? One swipe only
+  /// reaches a neighbour.
+  private static func jumped(_ el: NSObject, _ all: [UIView]) -> Bool {
+    let v = view(of: el)
+    return scroll(around: v) !== rememberedScroll || (place(v, all) <= 1 && rememberedPlace > 3)
+  }
+
+  /// How far down its own page a control is, counted in controls.
+  private static func place(_ v: UIView?, _ all: [UIView]) -> Int {
+    let page = scroll(around: v)
+    return all.filter { scroll(around: $0) === page }.firstIndex { $0 === v } ?? 0
+  }
+
+  /// When the page has become much shorter it can be left scrolled past its own end, with the control out of sight, and
+  /// VoiceOver does not stay on something that is out of sight.
+  private static func reveal(_ el: NSObject) {
+    guard let v = view(of: el), let page = scroll(around: v) else { return }
+    let inset = page.adjustedContentInset, tall = page.bounds.height
+    let top = -inset.top, end = max(top, page.contentSize.height + inset.bottom - tall)
+    let at = v.convert(v.bounds, to: page)
+    var y = min(page.contentOffset.y, end)
+    if at.minY < y + 8 || at.maxY > y + tall - 8 { y = max(top, min(end, at.midY - tall / 3)) }
+    if abs(y - page.contentOffset.y) > 1 { page.setContentOffset(CGPoint(x: page.contentOffset.x, y: y), animated: false) }
+  }
+
+  private static func view(of el: NSObject) -> UIView? {
+    (el as? UIView) ?? ((el as? UIAccessibilityElement)?.accessibilityContainer as? UIView)
+  }
+  private static func scroll(around v: UIView?) -> UIScrollView? {
+    var at = v?.superview
+    while let one = at {
+      if let s = one as? UIScrollView { return s }
+      at = one.superview
+    }
+    return nil
+  }
+  /// What tells a control from another. A section's heading has an identifier, because its name says whether it is open.
+  private static func key(_ el: NSObject) -> String {
+    if let id = (el as? UIAccessibilityIdentification)?.accessibilityIdentifier, !id.isEmpty { return id }
+    return el.accessibilityLabel ?? ""
   }
 
   private static func waitUntilUncovered(triesLeft: Int) {
@@ -116,13 +200,8 @@ class MidiBedPagerView: ExpoView {
 
   /// React Native reuses the views of removed controls for new ones: the same object with another name in another
   /// place is not the control VoiceOver was on.
-  private static func wasReused(_ el: NSObject) -> Bool {
-    guard el === rememberedElement, let old = rememberedFrame else { return false }
-    return el.accessibilityLabel != rememberedLabel && abs(el.accessibilityFrame.midY - old.midY) > 60
-  }
-
-  private static func distance(_ a: CGRect, _ b: CGRect) -> CGFloat {
-    abs(a.minY - b.minY) + abs(a.minX - b.minX) * 0.01
+  private static func isSame(_ el: NSObject) -> Bool {
+    key(el) == rememberedKey || abs(el.accessibilityFrame.midY - rememberedY) <= 60
   }
 
   /// Is an alert, a file picker or a share sheet on top of the app's own screen?

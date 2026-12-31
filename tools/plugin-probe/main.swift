@@ -114,8 +114,10 @@ if let u = engine.outputNode.audioUnit {
 }
 rack.use(engine)
 var peak: Float = 0, left: Float = 0, right: Float = 0
+/// The biggest jump from one sample to the next: a click is a big one.
+var jump: Float = 0, lastSample: Float = 0
 engine.mainMixerNode.installTap(onBus: 0, bufferSize: 1024, format: nil) { b, _ in
-  if let c = b.floatChannelData { for i in 0..<Int(b.frameLength) { left = max(left, abs(c[0][i])); right = max(right, abs(c[1][i])); peak = max(left, right) } }
+  if let c = b.floatChannelData { for i in 0..<Int(b.frameLength) { left = max(left, abs(c[0][i])); right = max(right, abs(c[1][i])); peak = max(left, right); jump = max(jump, abs(c[0][i] - lastSample)); lastSample = c[0][i] } }
 }
 func wait(_ s: Double) { RunLoop.main.run(until: Date(timeIntervalSinceNow: s)) }
 func report(_ t: String) { print("==", t, "running", engine.isRunning, "synth", sourceCalls, "notify", notifyCalls, "hostOK", notifyHostValid, "pluginRenders", renders, "events", eventsSeen, "ons", onsSeen, "peak", peak, "lateMs", onAt > 0 ? (onAt - postedAt) * 1000 : -1) }
@@ -174,6 +176,26 @@ set([want(1, otherKind), fx(1016, 1), fx(1017, 1, on: false)]); loud("a differen
 rack.restart(1016); wait(1); loud("after restarting the effect", 1, less)
 rack.restart(1); wait(1); loud("after restarting the instrument", 1, less)
 set([want(1, otherKind)]); loud("all taken off", 1, full)
+// Turning an effect on and off under a note that is held. The tone itself moves about 0.02 from sample to sample.
+do {
+  let a = [want(1, kind), fx(1016, 1), want(2, otherKind)], b = [want(1, kind), fx(1016, 1, on: false), want(2, otherKind)]
+  set(a); feed.post(part: 1, status: 0x90, d1: 60, d2: 100, at: 0); wait(0.5); jump = 0; wait(0.5); let plain = jump
+  func flip(_ l: [PluginRack.Wanted]) -> (Float, Float) {
+    jump = 0; rack.prepare(l); rack.commit(); wait(0.25); let j = jump
+    (peak, left, right) = (0, 0, 0); wait(0.2); return (j, peak)
+  }
+  var worst: Float = 0, good = true
+  for _ in 0..<12 {
+    let off = flip(b), on = flip(a)
+    worst = max(worst, off.0, on.0); if !full.contains(off.1) || !less.contains(on.1) { good = false; print("off", off, "on", on) }
+  }
+  check("turned off and on under a held note", good, "")
+  check("without a click", worst < 0.045, "biggest jump \(worst), the tone alone \(plain)")
+  jump = 0; for i in 0..<20 { rack.prepare(i % 2 == 0 ? b : a); rack.commit(); wait(0.02) }; wait(0.2)
+  check("nor when flicked very fast", jump < 0.045, "biggest jump \(jump)")
+  (peak, left, right) = (0, 0, 0); wait(0.2); check("and it ends up on", less.contains(peak), "peak \(peak)")
+  feed.post(part: 1, status: 0x80, d1: 60, d2: 0, at: 0); wait(0.3)
+}
 let apple = kAudioUnitManufacturer_Apple
 for (name, k) in [("reverb", kAudioUnitSubType_Reverb2), ("delay", kAudioUnitSubType_Delay), ("low pass", kAudioUnitSubType_LowPassFilter), ("high pass", kAudioUnitSubType_HighPassFilter), ("low shelf", kAudioUnitSubType_LowShelfFilter), ("high shelf", kAudioUnitSubType_HighShelfFilter), ("one band EQ", kAudioUnitSubType_ParametricEQ), ("compressor", kAudioUnitSubType_DynamicsProcessor), ("distortion", kAudioUnitSubType_Distortion)] {
   set([want(1, otherKind), fx(1016, 1, k, apple)])

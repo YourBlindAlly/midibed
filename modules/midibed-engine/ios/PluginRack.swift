@@ -218,6 +218,15 @@ final class PluginRack {
   private var strips: [Int: AVAudioMixerNode] = [:]
   private var outs: [Int: AVAudioMixerNode] = [:]
   private var chains: [Int: [AVAudioUnit]] = [:]
+  /// Each effect has a way through it and a way round it. Turning it on or off fades from one to the other, because
+  /// taking an effect out of a sound that is playing makes a click, and so may the effect's own bypass.
+  private struct Gate {
+    let wet = AVAudioMixerNode(), dry = AVAudioMixerNode(), sum = AVAudioMixerNode()
+    var nodes: [AVAudioMixerNode] { [wet, dry, sum] }
+  }
+  private var gates: [Int: [Gate]] = [:]
+  private var gateGoal: [Int: [Bool]] = [:]
+  private var gateTimers: [Int: DispatchSourceTimer] = [:]
   /// MidiBed's own filter on each part, and the plugin whose filter is turned instead, if there is one.
   private var eqs: [Int: AVAudioUnitEQ] = [:]
   private var turned: [Int: Loaded] = [:]
@@ -447,6 +456,10 @@ final class PluginRack {
     strips = [:]
     outs = [:]
     chains = [:]
+    gates = [:]
+    gateGoal = [:]
+    for t in gateTimers.values { t.cancel() }
+    gateTimers = [:]
     eqs = [:]
     if let output = new.outputNode.audioUnit {
       AudioUnitAddRenderNotify(output, feedBeforeRender, Unmanaged.passUnretained(feed).toOpaque())
@@ -499,7 +512,7 @@ final class PluginRack {
     onReady?(part, true)
   }
 
-  /// Joins a part's strip, its effects that are on, and its way out, where that is not yet how they are joined. With
+  /// Joins a part's strip, its effects, and its way out, where that is not yet how they are joined. With
   /// `joining`, a new instrument goes in front.
   ///
   /// Always from the plugin towards the output, the output last. While the sound is running, a mixer joined with nothing
@@ -507,8 +520,8 @@ final class PluginRack {
   /// asked for any sound (build 36; found with tools/plugin-probe).
   private func link(_ part: Int, joining: (unit: AVAudioUnit, format: AVAudioFormat)? = nil) {
     guard let engine, joining != nil || current[part]?.joined == true, let f = formats(engine) else { return }
-    var chain: [AVAudioUnit] = []
-    for w in live where w.host == part && w.on != false {
+    var chain: [AVAudioUnit] = [], on: [Bool] = []
+    for w in live where w.host == part {
       guard let e = current[w.part], !e.trouble, let unit = e.unit else { continue }
       guard Self.takes(f.stereo, unit.auAudioUnit) else {
         e.trouble = true
@@ -516,9 +529,13 @@ final class PluginRack {
         continue
       }
       chain.append(unit)
+      on.append(w.on != false)
     }
     let old = chains[part] ?? []
-    guard joining != nil || !chain.elementsEqual(old, by: { $0 === $1 }) else { return }
+    guard joining != nil || !chain.elementsEqual(old, by: { $0 === $1 }) else {
+      turn(part, on)
+      return
+    }
     let first = !current.contains { $0.key < PluginPart.count && $0.key != part && $0.value.joined }
     let strip = strips[part] ?? AVAudioMixerNode()
     let out = outs[part] ?? AVAudioMixerNode()
@@ -526,27 +543,77 @@ final class PluginRack {
     let bus = self.bus ?? AVAudioMixerNode()
     // Undo the old run, leaving out what has gone already, and make the new one.
     for node in [strip, eq, out] + (first ? [bus] : []) as [AVAudioNode] where node.engine === engine { engine.disconnectNodeOutput(node) }
+    gateTimers.removeValue(forKey: part)?.cancel()
+    for node in (gates[part] ?? []).flatMap(\.nodes) where node.engine === engine {
+      engine.disconnectNodeOutput(node)
+      engine.detach(node)
+    }
+    let ways = chain.map { _ in Gate() }
     for unit in old where unit.engine === engine {
       engine.disconnectNodeOutput(unit)
       if !chain.contains(where: { $0 === unit }) { engine.detach(unit) }
     }
-    for node in [strip, eq, out, bus] + chain as [AVAudioNode] where node.engine !== engine { engine.attach(node) }
+    for node in [strip, eq, out, bus] + chain + ways.flatMap(\.nodes) as [AVAudioNode] where node.engine !== engine { engine.attach(node) }
     strips[part] = strip
     outs[part] = out
     eqs[part] = eq
     self.bus = bus
     chains[part] = chain
+    gates[part] = ways
+    gateGoal[part] = on
+    for (way, on) in zip(ways, on) {
+      way.wet.outputVolume = on ? 1 : 0
+      way.dry.outputVolume = on ? 0 : 1
+    }
     if let joining {
       engine.attach(joining.unit)
       engine.connect(joining.unit, to: strip, format: joining.format)
     }
-    let run = [strip, eq] + chain + [out, bus] as [AVAudioNode]
-    for (from, to) in zip(run, run.dropFirst()) { engine.connect(from, to: to, format: f.stereo) }
+    engine.connect(strip, to: eq, format: f.stereo)
+    var from: AVAudioNode = eq
+    for (unit, way) in zip(chain, ways) {
+      engine.connect(from, to: [AVAudioConnectionPoint(node: unit, bus: 0), AVAudioConnectionPoint(node: way.dry, bus: 0)], fromBus: 0, format: f.stereo)
+      engine.connect(unit, to: way.wet, format: f.stereo)
+      engine.connect(way.wet, to: way.sum, fromBus: 0, toBus: 0, format: f.stereo)
+      engine.connect(way.dry, to: way.sum, fromBus: 0, toBus: 1, format: f.stereo)
+      from = way.sum
+    }
+    engine.connect(from, to: out, format: f.stereo)
+    engine.connect(out, to: bus, format: f.stereo)
     if first { connectBus() }
     setVolume(part)
     findFilters(part)
     onFilters?(part)
     if joining == nil { tell(part) }
+  }
+
+  /// Effects going on or off with nothing else changed: a short fade between the two ways, quick enough to play with.
+  private func turn(_ part: Int, _ on: [Bool]) {
+    guard let ways = gates[part], ways.count == on.count, gateGoal[part] != on else { return }
+    gateGoal[part] = on
+    gateTimers.removeValue(forKey: part)?.cancel()
+    // From wherever a fade that was still going has got to.
+    let start = ways.map(\.wet.outputVolume), began = ProcessInfo.processInfo.systemUptime
+    let timer = DispatchSource.makeTimerSource(queue: .main)
+    timer.schedule(deadline: .now(), repeating: .milliseconds(3), leeway: .milliseconds(1))
+    timer.setEventHandler { [weak self] in
+      let done = min(1, Float((ProcessInfo.processInfo.systemUptime - began) / 0.03))
+      for (i, way) in ways.enumerated() {
+        let wet = start[i] + ((on[i] ? 1 : 0) - start[i]) * done
+        way.wet.outputVolume = wet
+        way.dry.outputVolume = 1 - wet
+      }
+      if done >= 1 { self?.gateTimers.removeValue(forKey: part)?.cancel() }
+    }
+    gateTimers[part] = timer
+    timer.resume()
+    // The filter movement may have a different filter to turn now.
+    let was = turned[part]
+    if holder(part)?.one !== was {
+      findFilters(part)
+      onFilters?(part)
+      tell(part)
+    }
   }
 
   /// Asks first, because joining an effect to a sound it cannot take closes the whole app.
@@ -604,14 +671,20 @@ final class PluginRack {
   /// else the plain low pass that MidiBed keeps in every part's sound (bypassed until it is moved).
   private func findFilters(_ part: Int) {
     guard let l = current[part] else { return }
-    let effects = live.filter { $0.host == part }.compactMap { current[$0.part] }
-    for one in [l] + effects {
+    for one in [l] + live.filter({ $0.host == part }).compactMap({ current[$0.part] }) {
       for (cc, base) in one.base { one.filters[cc]?.value = base }
       one.base = [:]
       one.filters = [:]
     }
     eqs[part]?.bypass = true
-    turned[part] = nil
+    let found = holder(part)
+    found?.one.filters = found?.its ?? [:]
+    turned[part] = found?.one
+  }
+
+  /// The plugin or effect whose own filter is turned on a part; nil for MidiBed's.
+  private func holder(_ part: Int) -> (one: Loaded, its: [Int: AUParameter])? {
+    guard let l = current[part] else { return nil }
     func look(_ one: Loaded) -> [Int: AUParameter] {
       let all = parameters(one.w.part).filter { $0.unit != .boolean && $0.unit != .indexed && $0.valueStrings == nil }
       let names = all.map(\.displayName)
@@ -620,20 +693,14 @@ final class PluginRack {
       return out
     }
     let own = look(l)
-    if own[74] != nil {
-      l.filters = own
-      turned[part] = l
-      return
-    }
+    if own[74] != nil { return (l, own) }
     // Delays and reverbs have cutoffs too, so an effect counts as a filter only with both, and not if it is a high pass.
-    for e in effects where chains[part]?.contains(where: { $0 === e.unit }) == true && !FilterNames.isHighPass(e.w.name) {
+    for w in live where w.host == part && w.on != false && !FilterNames.isHighPass(w.name) {
+      guard let e = current[w.part], chains[part]?.contains(where: { $0 === e.unit }) == true else { continue }
       let its = look(e)
-      if its[74] != nil, its[71] != nil {
-        e.filters = its
-        turned[part] = e
-        return
-      }
+      if its[74] != nil, its[71] != nil { return (e, its) }
     }
+    return nil
   }
 
   private func filterText(_ part: Int) -> String {

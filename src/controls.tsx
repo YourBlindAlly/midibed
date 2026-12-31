@@ -15,12 +15,28 @@ let refreshQuiet = true;
  * if the control has gone.
  */
 export function refreshSoon(quiet = false) {
+  changeUntil = Date.now() + 1500;
   try {
     engine.rememberFocus();
   } catch {
     // no native engine here
   }
   refreshQuiet = refreshTimer ? refreshQuiet && quiet : quiet;
+  refreshIn(250);
+}
+
+/** Until when a redraw counts as the result of the last change. */
+let changeUntil = 0;
+
+/**
+ * The screen has been redrawn. A big section can take longer to go than the wait above, so VoiceOver is looked after
+ * again once the change is really on the screen.
+ */
+export function afterRedraw() {
+  if (Date.now() < changeUntil) refreshIn(150);
+}
+
+function refreshIn(ms: number) {
   if (refreshTimer) clearTimeout(refreshTimer);
   refreshTimer = setTimeout(() => {
     refreshTimer = null;
@@ -29,7 +45,7 @@ export function refreshSoon(quiet = false) {
     } catch {
       // no native engine here
     }
-  }, 250);
+  }, ms);
 }
 
 const SLOP = { top: 12, bottom: 12, left: 12, right: 12 };
@@ -252,6 +268,8 @@ export function Section({
   ) : (
     <Pressable
       hitSlop={SLOP}
+      // Its name changes when it opens or closes, so VoiceOver's place is kept by this instead.
+      testID={`section:${key}`}
       accessibilityRole="header"
       // The state is IN the label so it is always spoken (the expanded state alone was not read on the device).
       accessibilityLabel={`${title}, ${closed ? 'collapsed' : 'expanded'}`}
