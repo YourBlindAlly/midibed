@@ -428,7 +428,7 @@ Stage 1: one instrument plugin each for the bass drone, chord pad, keys, MidiDan
 - MidiBedTestSynth can replace its AVAudioEngine (media services reset) and restart it: the rack must move to the new engine, and a plugin joining must not stop the sound.
 - The mono / one-side output now happens inside the synth's own render, so plugins would bypass it. Move it to the end of the whole chain, or his monitor side would get plugin sound.
 - Saved per journey (plugin choice and its sound, as text); part level, fades and CC 74/71 go to the plugin as MIDI, but many plugins ignore CC 7/11, so level and fades also set the strip's volume.
-- Drums: each drum's note can already be set; plugins put their sounds on different notes, so a test hit per drum is the way to match them.
+- Drums (Rusty 2026-12-30): choosing a drum plugin starts from the standard General MIDI drum notes (kick 36, snare 38, closed hat 42, open hat 46, shaker 82, tambourine 54, low tom 45, mid tom 47, high tom 50). He changes any that need it, with a test hit per drum; the changed notes are remembered for that plugin and never touch the notes used for the built-in sound or other apps.
 - Not reached by plugins in stage 1: Ugly FX, filter presets, per-note MidiWeave gain (use velocity).
 Stage 2: up to four effects per part, tempo told to plugins. Stage 3: filter movement on plugin controls. Stage 4: effects on the built-in sounds.
 
