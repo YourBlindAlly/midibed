@@ -436,3 +436,12 @@ Stage 2: up to four effects per part, tempo told to plugins. Stage 3: filter mov
 
 ## The mandala as a visualizer
 Now follows the scene (parts, breathing, chords, patterns, mode, key, tempo). To follow the actual SOUND the synth has to report each part's level a few times a second (and each plugin strip's). Do it with or after the plugin host.
+
+## Percussion plugin on top of the drums (Rusty, 2026-12-31; not built, "at some point")
+Rusty wants to layer Lumbeat's AfroLatin Percussion Machine (hand percussion, no kick or snare) over the built-in drums or over another drum plugin.
+PROPOSED: a second plugin place called Percussion beside Drums, with its own effects, volume, notes and Sound Module switch. Each drum gets a "plays in" choice: Drums, Percussion, or both. Perhaps a few more drum slots for hand drums. Waiting for his view.
+AFROLATIN NOTES (https://lumbeat.com/afro-latin-drum-machine/midi-map.html; written there with 60 = C3). The tracks have no fixed instrument, it depends on the kit. This is the map it SENDS with; that Sound Module answers to the same notes is likely but untested.
+- Perc 1: 42, and 46 for its red hit. Perc 2: 39. Perc 3: 51. Perc 4: 47, red 37, blue 45. Perc 5: 43, red 38, blue 36. Crash: 49 and 57.
+- Velocity per hit type: grey 60, white 108, red 115, blue 127, so on one note velocity probably picks the stroke.
+- With MidiBed's standard drum notes, Shaker (82), Tambourine (54) and High tom (50) match nothing there and would be silent until changed.
+- Useful controls: CC 91 reverb level, CC 7 volume, program change = kit. CC 102 is not listed on its page, so Sound Module by value 2 is untested here.
