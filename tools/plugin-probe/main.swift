@@ -210,6 +210,18 @@ set([want(1, otherKind), fx(1016, 1, kAudioUnitSubType_Delay, apple)])
 feed.post(part: 1, status: 0x90, d1: 60, d2: 100, at: 0); wait(0.3); feed.post(part: 1, status: 0x80, d1: 60, d2: 0, at: 0); wait(0.2)
 rack.setFade(1, 0); wait(0.3); (peak, left, right) = (0, 0, 0); wait(1); check("an echo rings on when the part has faded out", peak > 0.01, "peak \(peak)")
 rack.hush(); wait(0.3); (peak, left, right) = (0, 0, 0); wait(1); check("all notes off stops it", peak < 0.01, "peak \(peak)"); rack.setFade(1, 1)
+do {
+  let echo = [want(1, otherKind), fx(1016, 1, kAudioUnitSubType_Delay, apple)], none = [want(1, otherKind), fx(1016, 1, kAudioUnitSubType_Delay, apple, on: false)]
+  func note() { feed.post(part: 1, status: 0x90, d1: 60, d2: 100, at: 0); wait(0.3); feed.post(part: 1, status: 0x80, d1: 60, d2: 0, at: 0); wait(0.1) }
+  func quiet(_ s: Double) -> Float { (peak, left, right) = (0, 0, 0); wait(s); return peak }
+  rack.tailTime = 30; note(); rack.prepare(none); rack.commit(); wait(0.3); let tail = quiet(1)
+  check("tails: an echo rings on after its effect is turned off", tail > 0.01, "peak \(tail)")
+  rack.hush(); wait(0.3); note(); wait(0.2); let after = quiet(1); check("tails: nothing new goes into it while it is off", after < 0.002, "peak \(after)")
+  rack.prepare(echo); rack.commit(); wait(0.2); note(); wait(0.2); let back = quiet(1); check("tails: on again it echoes", back > 0.01, "peak \(back)")
+  rack.tailTime = 0.5; note(); rack.prepare(none); rack.commit(); wait(4); note(); rack.prepare(echo); rack.commit(); wait(0.2); note(); wait(0.2)
+  let again = quiet(1); check("tails: and after the way out had closed", again > 0.01, "peak \(again)")
+  rack.hush(); rack.tailTime = 20; wait(0.2)
+}
 set([]); set([fx(1016, 1)]); set([want(1, kind), fx(1016, 1)]); loud("the effect was there first", 1, less)
 set([want(1, kind)]); feed.channel[2] = 0
 func at(_ id: String) -> Double { Double((rack.info(1, from: 0, count: 9)["controls"] as? [[String: Any]] ?? []).first { $0["name"] as? String == id }.flatMap { ($0["value"] as? String)?.split(separator: " ").first.flatMap { Double($0) } } ?? -1) }

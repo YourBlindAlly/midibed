@@ -1,4 +1,4 @@
 Filter movement now works on plugins. It turns the plugin's own cutoff and resonance. If the plugin has none, it turns a filter effect on that part, and if there is none it uses a filter of MidiBed's own. There is nothing new to set: the plugin's status line says which one is being turned. Filter hold and the low pass filter presets work on plugins too.
 Lumbeat drummers go into Sound Module by themselves when they load on Drums. There is a switch for it, and Jam, Intensity and Pattern are hidden while it is on.
 VoiceOver stays where you are. When you close a section it stays on that heading, and when you remove something it goes to the next thing above.
-Switching an effect plugin on or off is now a very quick fade, so it should not click or crackle.
+Switching an effect plugin on or off is now a very quick fade, so it should not click or crackle. Echoes and reverbs ring out after you switch the effect off.

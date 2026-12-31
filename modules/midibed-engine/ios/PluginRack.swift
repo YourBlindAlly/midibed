@@ -219,14 +219,19 @@ final class PluginRack {
   private var outs: [Int: AVAudioMixerNode] = [:]
   private var chains: [Int: [AVAudioUnit]] = [:]
   /// Each effect has a way through it and a way round it. Turning it on or off fades from one to the other, because
-  /// taking an effect out of a sound that is playing makes a click, and so may the effect's own bypass.
+  /// taking an effect out of a sound that is playing makes a click, and so may the effect's own bypass. Turning it off
+  /// closes the way INTO it, so that its echoes ring out; the way out of it is closed a good while later, for an effect
+  /// that never falls silent.
   private struct Gate {
-    let wet = AVAudioMixerNode(), dry = AVAudioMixerNode(), sum = AVAudioMixerNode()
-    var nodes: [AVAudioMixerNode] { [wet, dry, sum] }
+    let into = AVAudioMixerNode(), wet = AVAudioMixerNode(), dry = AVAudioMixerNode(), sum = AVAudioMixerNode()
+    var nodes: [AVAudioMixerNode] { [into, wet, dry, sum] }
   }
   private var gates: [Int: [Gate]] = [:]
   private var gateGoal: [Int: [Bool]] = [:]
   private var gateTimers: [Int: DispatchSourceTimer] = [:]
+  /// How long echoes may ring on after an effect is turned off, before they are faded out over `tailFade`.
+  var tailTime = 20.0
+  private let tailFade = 3.0
   /// MidiBed's own filter on each part, and the plugin whose filter is turned instead, if there is one.
   private var eqs: [Int: AVAudioUnitEQ] = [:]
   private var turned: [Int: Loaded] = [:]
@@ -562,6 +567,7 @@ final class PluginRack {
     gates[part] = ways
     gateGoal[part] = on
     for (way, on) in zip(ways, on) {
+      way.into.outputVolume = on ? 1 : 0
       way.wet.outputVolume = on ? 1 : 0
       way.dry.outputVolume = on ? 0 : 1
     }
@@ -572,7 +578,8 @@ final class PluginRack {
     engine.connect(strip, to: eq, format: f.stereo)
     var from: AVAudioNode = eq
     for (unit, way) in zip(chain, ways) {
-      engine.connect(from, to: [AVAudioConnectionPoint(node: unit, bus: 0), AVAudioConnectionPoint(node: way.dry, bus: 0)], fromBus: 0, format: f.stereo)
+      engine.connect(from, to: [AVAudioConnectionPoint(node: way.into, bus: 0), AVAudioConnectionPoint(node: way.dry, bus: 0)], fromBus: 0, format: f.stereo)
+      engine.connect(way.into, to: unit, format: f.stereo)
       engine.connect(unit, to: way.wet, format: f.stereo)
       engine.connect(way.wet, to: way.sum, fromBus: 0, toBus: 0, format: f.stereo)
       engine.connect(way.dry, to: way.sum, fromBus: 0, toBus: 1, format: f.stereo)
@@ -593,17 +600,26 @@ final class PluginRack {
     gateGoal[part] = on
     gateTimers.removeValue(forKey: part)?.cancel()
     // From wherever a fade that was still going has got to.
-    let start = ways.map(\.wet.outputVolume), began = ProcessInfo.processInfo.systemUptime
+    let start = ways.map(\.into.outputVolume), out = ways.map(\.wet.outputVolume), began = ProcessInfo.processInfo.systemUptime
     let timer = DispatchSource.makeTimerSource(queue: .main)
     timer.schedule(deadline: .now(), repeating: .milliseconds(3), leeway: .milliseconds(1))
     timer.setEventHandler { [weak self] in
-      let done = min(1, Float((ProcessInfo.processInfo.systemUptime - began) / 0.03))
+      guard let self else { return }
+      let gone = ProcessInfo.processInfo.systemUptime - began, done = min(1, Float(gone / 0.03))
+      let tail = max(0, min(1, Float(1 - (gone - self.tailTime) / self.tailFade)))
       for (i, way) in ways.enumerated() {
-        let wet = start[i] + ((on[i] ? 1 : 0) - start[i]) * done
-        way.wet.outputVolume = wet
-        way.dry.outputVolume = 1 - wet
+        let into = start[i] + ((on[i] ? 1 : 0) - start[i]) * done
+        way.into.outputVolume = into
+        way.dry.outputVolume = 1 - into
+        way.wet.outputVolume = on[i] ? out[i] + (1 - out[i]) * done : out[i] * tail
       }
-      if done >= 1 { self?.gateTimers.removeValue(forKey: part)?.cancel() }
+      guard done >= 1, let timer = self.gateTimers[part] else { return }
+      if on.allSatisfy({ $0 }) || tail <= 0 {
+        timer.cancel()
+        self.gateTimers[part] = nil
+      } else if gone < self.tailTime {
+        timer.schedule(deadline: .now() + self.tailTime - gone, repeating: .milliseconds(20), leeway: .milliseconds(5))
+      }
     }
     gateTimers[part] = timer
     timer.resume()
