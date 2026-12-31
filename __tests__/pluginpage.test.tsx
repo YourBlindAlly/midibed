@@ -136,3 +136,14 @@ test("in Sound Module, Lumbeat's pattern controls are left out", async () => {
     expect(['Jam', 'Intensity', 'Pattern', 'Kit'].filter((n) => find(r, n))).toEqual(on ? ['Kit'] : ['Jam', 'Intensity', 'Pattern', 'Kit']);
   }
 });
+
+test('it says when the filter movement turns the plugin\'s own filter', async () => {
+  const slot = { ...piano, soundId: '', level: 80, channel: 0, effects: [] };
+  for (const [filters, end] of [['Cutoff and Resonance', 'ready. Filter movement turns its Cutoff and Resonance.'], ['', 'ready.']]) {
+    const { node } = draw({ slot, news: { part: 2, state: 'ready', name: 'Piano', filters } });
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    let r: any;
+    await act(async () => { r = renderer.create(node); });
+    expect(find(r, 'Keys plugin').props.accessibilityValue.text).toBe(`Piano, ${end}`);
+  }
+});

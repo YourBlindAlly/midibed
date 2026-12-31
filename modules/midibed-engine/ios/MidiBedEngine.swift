@@ -457,6 +457,11 @@ final class MidiBedEngine {
   /// A journey switch is waiting for its bar line, and its plugins are being got ready.
   private var pluginsWaiting = false
   private var breathLeft: Int?
+  /// Which plugins have a cutoff (74) or resonance (71) of their own, and which of those the filter movement is moving
+  /// (part << 8 | controller) and where it last put them.
+  private var plugFilters = [Set<Int>](repeating: [], count: PluginPart.count)
+  private var movedFilters: [Int: Double] = [:]
+  private var inWanderers = false
   private var waitingDrumNotes: [Int: Int] = [:]
   /// Which parts will have a plugin once those are in place, and which of them a different one (nil: not known yet).
   private var pluginsSoon: (ready: Set<Int>, changed: Set<Int>)?
@@ -751,6 +756,12 @@ final class MidiBedEngine {
     connectInputs()
     synth.startEngine()
     rack.onReady = { [weak self] part, ready in self?.queue.async { self?.pluginReady(part, ready) } }
+    rack.onFilters = { [weak self] part, found in
+      self?.queue.async {
+        self?.plugFilters[part] = found
+        self?.movedFilters = self?.movedFilters.filter { $0.key >> 8 != part } ?? [:]
+      }
+    }
     rack.onSoon = { [weak self] ready, changed in self?.queue.async { self?.pluginsSoon = (ready, changed) } }
     synth.onNewEngine = { [weak self] e in self?.rack.use(e) }
     DispatchQueue.main.async { self.rack.use(self.synth.engine) }
@@ -1746,15 +1757,23 @@ final class MidiBedEngine {
     // move the plugin's own volume, because many plugins ignore volume messages. Levels, bank changes and the
     // all-notes-off messages have their own ways there.
     guard kind == 0xB0, let cfg = config, plugReady.contains(true), ![0, 7, 32, 120, 123].contains(d1) else { return false }
-    let channels = [cfg.drone.channel, cfg.pad.channel, cfg.keys?.channel ?? -1, cfg.dancer.channel, -1, -1, cfg.drums.first?.channel ?? -1]
-    for p in 0..<PluginPart.count where plugReady[p] && channels[p] == ch {
+    for p in pluginParts(on: ch, cfg) {
       if Int(d1) == cfg.fade.cc {
         if p == PluginPart.bass || p == PluginPart.pad { setPluginFade(p, Int(d2)) }
+      } else if plugFilters[p].contains(Int(d1)) {
+        // The filter movement turns the plugin's own control itself, more finely (moveOwnFilters).
+        if !inWanderers { DispatchQueue.main.async { self.rack.moveFilter(p, Int(d1), Double(d2)) } }
       } else {
         plugFeed.post(part: p, status: 0xB0, d1: d1, d2: d2, at: time)
       }
     }
     return false
+  }
+
+  /// The parts on a channel that a plugin plays.
+  private func pluginParts(on ch: Int, _ cfg: MidiBedConfig) -> [Int] {
+    let channels = [cfg.drone.channel, cfg.pad.channel, cfg.keys?.channel ?? -1, cfg.dancer.channel, -1, -1, cfg.drums.first?.channel ?? -1]
+    return (0..<PluginPart.count).filter { plugReady[$0] && channels[$0] == ch }
   }
 
   /// Every note a plugin is holding ends now.
@@ -3861,6 +3880,9 @@ final class MidiBedEngine {
     }
 
     // Pass 2: opposition (from the ORIGINAL positions), then send what changed.
+    var driven = Set<Int>()
+    inWanderers = true
+    defer { inWanderers = false }
     for (i, w) in cfg.wanderers.enumerated() where i < wanderers.count && w.enabled {
       var value = norms[i]
       if w.opposes >= 0, w.opposes < norms.count, w.opposes != i {
@@ -3869,11 +3891,28 @@ final class MidiBedEngine {
       }
       let lo = Double(min(w.min, w.max))
       let hi = Double(max(w.min, w.max))
-      let sent = Int((lo + (hi - lo) * max(0, min(1, value))).rounded())
+      let exact = lo + (hi - lo) * max(0, min(1, value))
+      if w.cc == 74 || w.cc == 71 {
+        for p in pluginParts(on: w.channel, cfg) where plugFilters[p].contains(w.cc) {
+          let key = p << 8 | w.cc
+          driven.insert(key)
+          if abs(exact - (movedFilters[key] ?? -1)) >= 0.15 {
+            movedFilters[key] = exact
+            let cc = w.cc
+            DispatchQueue.main.async { self.rack.moveFilter(p, cc, exact) }
+          }
+        }
+      }
+      let sent = Int(exact.rounded())
       if sent != wanderers[i].lastSent {
         wanderers[i].lastSent = sent
         emit(0xB0 | UInt8(max(0, min(15, w.channel))), UInt8(max(0, min(127, w.cc))), UInt8(max(0, min(127, sent))))
       }
+    }
+    // Movement switched off: the plugin's filter goes back to where the player had it.
+    for key in Array(movedFilters.keys) where !driven.contains(key) {
+      movedFilters[key] = nil
+      DispatchQueue.main.async { self.rack.releaseFilter(key >> 8, key & 0xFF) }
     }
   }
 

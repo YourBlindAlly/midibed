@@ -194,6 +194,11 @@ final class PluginRack {
     /// Where flicks have put its controls since they were last read, and which have no useful words of their own.
     var held: [UInt64: Double] = [:]
     var plain: [UInt64: Bool] = [:]
+    /// Its own cutoff (74) and resonance (71), if it has them, for the filter movement; where they stood before that
+    /// moved them; and a time before which it leaves them alone, because the plugin is changing its sound.
+    var filters: [Int: AUParameter] = [:]
+    var base: [Int: AUValue] = [:]
+    var quietUntil = 0.0
     init(_ w: Wanted) {
       self.w = w
       soundId = w.soundId
@@ -221,6 +226,8 @@ final class PluginRack {
 
   /// A part's plugin can play now, or no longer can (the built-in sound then plays the part).
   var onReady: ((Int, Bool) -> Void)?
+  /// Which of cutoff (74) and resonance (71) a part's plugin has as controls of its own.
+  var onFilters: ((Int, Set<Int>) -> Void)?
   /// How things will stand once what is being got ready takes over: which parts a plugin will play, and which of those
   /// get a different plugin. The engine then changes over on the bar line itself, not when this thread gets to it.
   var onSoon: ((Set<Int>, Set<Int>) -> Void)?
@@ -485,6 +492,7 @@ final class PluginRack {
     link(part, joining: (unit, format))
     l.joined = true
     feed.setBlock(part, block)
+    findFilters(part)
     onReady?(part, true)
   }
 
@@ -582,6 +590,39 @@ final class PluginRack {
     outs[part]?.outputVolume = level[part]
   }
 
+  // MARK: its own filter
+
+  private func findFilters(_ part: Int) {
+    guard let l = current[part] else { return }
+    let all = parameters(part).filter { $0.unit != .boolean && $0.unit != .indexed && $0.valueStrings == nil }
+    let names = all.map(\.displayName)
+    l.filters = [:]
+    l.base = [:]
+    for cc in [74, 71] { if let i = FilterNames.pick(names, cutoff: cc == 74) { l.filters[cc] = all[i] } }
+    onFilters?(part, Set(l.filters.keys))
+  }
+
+  /// Puts the plugin's cutoff or resonance at `value` (0...127, as the control change would be).
+  func moveFilter(_ part: Int, _ cc: Int, _ value: Double) {
+    guard let l = current[part], let p = l.filters[cc], ProcessInfo.processInfo.systemUptime >= l.quietUntil else { return }
+    if l.base[cc] == nil { l.base[cc] = p.value }
+    let at = max(0, min(1, value / 127)), lo = Double(p.minValue), hi = Double(p.maxValue)
+    // Frequencies move evenly by ear.
+    p.value = AUValue(p.unit == .hertz && lo > 0 ? lo * pow(hi / lo, at) : p.unit == .hertz && hi > 1000 ? 20 * pow(hi / 20, at) : lo + (hi - lo) * at)
+  }
+
+  /// The movement has stopped: back to where the player had it.
+  func releaseFilter(_ part: Int, _ cc: Int) {
+    guard let l = current[part], let p = l.filters[cc], let base = l.base.removeValue(forKey: cc) else { return }
+    p.value = base
+  }
+
+  /// The plugin is getting a different sound, so what its filter was before no longer counts.
+  private func forgetFilter(_ l: Loaded) {
+    l.base = [:]
+    l.quietUntil = ProcessInfo.processInfo.systemUptime + 0.4
+  }
+
   // MARK: its sound
 
   private func give(_ l: Loaded) {
@@ -590,11 +631,17 @@ final class PluginRack {
     else { return }
     unit.fullStateForDocument = state
     l.held = [:]
+    forgetFilter(l)
   }
 
   /// The sound as it is now, to save with the journey: {id, data}. The id is the same for the same sound.
   func takeSound(_ part: Int) -> [String: String]? {
-    guard let l = current[part], let state = l.unit?.auAudioUnit.fullStateForDocument,
+    guard let l = current[part] else { return nil }
+    // Saved with its filter where the player left it, not where the movement has it at this moment.
+    let moved = l.base.compactMap { cc, base in l.filters[cc].map { ($0, $0.value, base) } }
+    for (p, _, base) in moved { p.value = base }
+    defer { for (p, now, _) in moved { p.value = now } }
+    guard let state = l.unit?.auAudioUnit.fullStateForDocument,
       let d = try? PropertyListSerialization.data(fromPropertyList: state, format: .binary, options: 0)
     else { return nil }
     let id = SHA256.hash(data: d).prefix(10).map { String(format: "%02x", $0) }.joined()
@@ -613,7 +660,8 @@ final class PluginRack {
   private func tell(_ part: Int, _ text: String? = nil) {
     if let text { current[part]?.message = text }
     let message = current[part]?.trouble == true ? current[part]?.message : nil
-    onNews?(["part": part, "state": stateText(part), "name": current[part]?.w.name ?? "", "message": message])
+    onNews?(["part": part, "state": stateText(part), "name": current[part]?.w.name ?? "", "message": message,
+      "filters": current[part].map { l in [74, 71].compactMap { l.filters[$0]?.displayName }.joined(separator: " and ") } ?? ""])
   }
 
   private func unit(_ part: Int) -> AUAudioUnit? { current[part]?.unit?.auAudioUnit }
@@ -657,6 +705,10 @@ final class PluginRack {
     let all = presets(u)
     guard !all.isEmpty else { return "" }
     let next = presetIndex(u, all).map { $0 + by } ?? (by > 0 ? 0 : all.count - 1)
+    if let l = current[part] {
+      for (cc, p) in l.filters { if let base = l.base[cc] { p.value = base } }
+      forgetFilter(l)
+    }
     u.currentPreset = all[((next % all.count) + all.count) % all.count]
     current[part]?.held = [:]
     return presetText(u, all)
@@ -667,12 +719,14 @@ final class PluginRack {
     let whole = p.unit == .indexed || p.unit == .boolean || p.valueStrings != nil
     let plain = isPlain(p, part)
     // From where the last flick left it: what the plugin reports can lag, or be rounded back.
-    let from = l.held[address] ?? Double(p.value)
+    let moving = l.filters.first { $0.value.address == address && l.base[$0.key] != nil }?.key
+    let from = l.held[address] ?? Double(moving.flatMap { l.base[$0] } ?? p.value)
     let to = ControlStep.next(
       from, by: by, in: Double(p.minValue)...Double(p.maxValue), whole: whole,
       pitched: p.unit == .hertz || p.flags.contains(.flag_DisplayLogarithmic)
     ) { Self.text(p, $0, plain: plain) }
     l.held[address] = to
+    if let moving { l.base[moving] = AUValue(to) }
     p.value = Float(to)
     return Self.text(p, to, plain: plain)
   }
@@ -708,6 +762,19 @@ final class PluginRack {
     if p.unit == .boolean, p.valueStrings == nil { return value >= 0.5 ? "On" : "Off" }
     let size = Double(p.maxValue - p.minValue)
     return plain ? "\(Int(((value - Double(p.minValue)) / size * 100).rounded())) percent" : words(p, value)
+  }
+}
+
+/// Finds a plugin's main cutoff or resonance by name. Only its first is used, and nothing that merely shapes one.
+enum FilterNames {
+  static func pick(_ names: [String], cutoff: Bool) -> Int? {
+    let tries = cutoff
+      ? ["cut ?-?off", "^(vcf|filter|lpf|low ?pass)( ?1)? ?(freq|frequency)$", "^(filter|vcf|lpf|low ?pass)$"]
+      : ["\\breso(nance)?\\b", "\\b(filter|vcf|lpf) ?q\\b", "^emphasis$"]
+    let not = "env|lfo|track|key|vel|mod|amount|amt|depth|attack|decay|sustain|release|high ?pass|hpf|\\bhp\\b|low ?cut|delay|reverb|echo|\\beq\\b|noise"
+    func has(_ s: String, _ pattern: String) -> Bool { s.range(of: pattern, options: [.regularExpression, .caseInsensitive]) != nil }
+    for t in tries { if let i = names.firstIndex(where: { has($0, t) && !has($0, not) }) { return i } }
+    return nil
   }
 }
 

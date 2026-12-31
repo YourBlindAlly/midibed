@@ -24,6 +24,12 @@ final class Tone: AUAudioUnit {
     arr = AUAudioUnitBusArray(audioUnit: self, busType: .output, busses: [bus]); maximumFramesToRender = 4096
   }
   override var outputBusses: AUAudioUnitBusArray { arr }
+  static func knob(_ id: String, _ name: String, _ at: AUParameterAddress, _ lo: Float, _ hi: Float, _ unit: AudioUnitParameterUnit, _ v: Float) -> AUParameter {
+    let p = AUParameterTree.createParameter(withIdentifier: id, name: name, address: at, min: lo, max: hi, unit: unit, unitName: nil, flags: [.flag_IsReadable, .flag_IsWritable], valueStrings: nil, dependentParameters: nil)
+    p.value = v; return p
+  }
+  let tree = AUParameterTree.createTree(withChildren: [Tone.knob("env", "Cutoff Env Amount", 1, 0, 1, .generic, 0.1), Tone.knob("cut", "Filter Cutoff", 2, 20, 20000, .hertz, 1000), Tone.knob("res", "Resonance", 3, 0, 1, .generic, 0.25)])
+  override var parameterTree: AUParameterTree? { get { tree } set {} }
   override var internalRenderBlock: AUInternalRenderBlock {
     var on = false, ph: Float = 0
     return { _, stamp, frames, _, out, events, _ in
@@ -184,6 +190,16 @@ rack.setFade(1, 0); wait(0.3); (peak, left, right) = (0, 0, 0); wait(1); check("
 rack.hush(); wait(0.3); (peak, left, right) = (0, 0, 0); wait(1); check("all notes off stops it", peak < 0.01, "peak \(peak)"); rack.setFade(1, 1)
 set([]); set([fx(1016, 1)]); set([want(1, kind), fx(1016, 1)]); loud("the effect was there first", 1, less)
 set([want(1, kind)]); feed.channel[2] = 0
+func at(_ id: String) -> Double { Double((rack.info(1, from: 0, count: 9)["controls"] as? [[String: Any]] ?? []).first { $0["name"] as? String == id }.flatMap { ($0["value"] as? String)?.split(separator: " ").first.flatMap { Double($0) } } ?? -1) }
+var found = Set<Int>(); rack.onFilters = { _, f in found = f }
+set([]); set([want(1, kind)]); check("its own cutoff and resonance are found", found == [74, 71], "\(found)")
+let before = at("Filter Cutoff"); wait(0.5); rack.moveFilter(1, 74, 63.5); let mid = at("Filter Cutoff")
+check("halfway is halfway by ear", before > 0 && abs(mid / 632.5 - 1) < 0.05, "\(before) then \(mid)")
+_ = rack.takeSound(1); check("saving does not disturb it", at("Filter Cutoff") == mid, "\(at("Filter Cutoff"))")
+rack.releaseFilter(1, 74); check("and it goes back", at("Filter Cutoff") == before, "\(at("Filter Cutoff"))")
+for (names, c, r) in [(["Filter Env Amount", "VCF Freq", "VCF Q"], 1, 2), (["Delay Cutoff", "LFO Rate"], -1, -1), (["HPF Cutoff", "Cut-off", "Reso"], 1, 2), (["Volume", "Filter", "Resonance"], 1, 2)] {
+  check("names \(names)", (FilterNames.pick(names, cutoff: true) ?? -1) == c && (FilterNames.pick(names, cutoff: false) ?? -1) == r, "")
+}
 let runs = PlayerBreath.runs([[0, 2, 60, 80], [2, 4, 62, 80], [8, 1, 64, 80]])
 check("breaths split at rests", runs.count == 2 && runs[0] == (0, 6) && runs[1] == (8, 9), "\(runs)")
 let long = stride(from: 0.0, through: 1.0, by: 0.05).map { PlayerBreath.value($0, seconds: 3, amount: 1) }

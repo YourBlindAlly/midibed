@@ -37,7 +37,7 @@ export type PluginInfo = {
   controlCount: number;
   controls: PluginControl[];
 };
-export type PluginNews = { part: number; state: PluginInfo['state']; name: string; message?: string | null };
+export type PluginNews = { part: number; state: PluginInfo['state']; name: string; message?: string | null; filters?: string };
 
 export const DEFAULT_PLUGIN_LEVEL = 80;
 /** Drums are on MIDI channel 10 by custom, and some drum plugins (Lumbeat's) listen to nothing else. */
